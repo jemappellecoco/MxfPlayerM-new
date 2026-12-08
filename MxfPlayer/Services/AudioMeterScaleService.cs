@@ -6,7 +6,7 @@ namespace MxfPlayer.Services
     {
         public const double MinDb = -60.0;
         public const double MaxDb = 0.0;
-        public const int MinBarHeight = 8;
+        public const int MinBarHeight = 0;
 
         public double LevelToDb(float level)
         {

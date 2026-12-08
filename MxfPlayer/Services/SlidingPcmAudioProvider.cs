@@ -1,4 +1,4 @@
-using NAudio.Wave;
+﻿using NAudio.Wave;
 using System;
 using System.Collections.Generic;
 
@@ -232,19 +232,19 @@ namespace MxfPlayer.Services
         {
             if (_channels == 1)
             {
-                buffer[outOffset] = _pcmData[sourceOffset];
-                buffer[outOffset + 1] = _pcmData[sourceOffset + 1];
-                buffer[outOffset + 2] = _pcmData[sourceOffset];
-                buffer[outOffset + 3] = _pcmData[sourceOffset + 1];
+                buffer[outOffset] = Mask.Length > 0 && Mask[0] ? _pcmData[sourceOffset] : (byte)0;
+                buffer[outOffset + 1] = Mask.Length > 0 && Mask[0] ? _pcmData[sourceOffset + 1] : (byte)0;
+                buffer[outOffset + 2] = Mask.Length > 0 && Mask[0] ? _pcmData[sourceOffset] : (byte)0;
+                buffer[outOffset + 3] = Mask.Length > 0 && Mask[0] ? _pcmData[sourceOffset + 1] : (byte)0;
                 return;
             }
 
             if (_channels == 2)
             {
-                buffer[outOffset] = _pcmData[sourceOffset];
-                buffer[outOffset + 1] = _pcmData[sourceOffset + 1];
-                buffer[outOffset + 2] = _pcmData[sourceOffset + 2];
-                buffer[outOffset + 3] = _pcmData[sourceOffset + 3];
+                buffer[outOffset] = Mask.Length > 0 && Mask[0] ? _pcmData[sourceOffset] : (byte)0;
+                buffer[outOffset + 1] = Mask.Length > 0 && Mask[0] ? _pcmData[sourceOffset + 1] : (byte)0;
+                buffer[outOffset + 2] = Mask.Length > 1 && Mask[1] ? _pcmData[sourceOffset + 2] : (byte)0;
+                buffer[outOffset + 3] = Mask.Length > 1 && Mask[1] ? _pcmData[sourceOffset + 3] : (byte)0;
                 return;
             }
 

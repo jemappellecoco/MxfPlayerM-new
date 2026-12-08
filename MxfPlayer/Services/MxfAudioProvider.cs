@@ -284,13 +284,13 @@ namespace MxfPlayer.Services
 
                         if (_channels == 1)
                         {
-                            left = BitConverter.ToInt16(rawBuffer, inOffset);
+                            left = mask.Length > 0 && mask[0] ? BitConverter.ToInt16(rawBuffer, inOffset) : (short)0;
                             right = left;
                         }
                         else if (_channels == 2)
                         {
-                            left = BitConverter.ToInt16(rawBuffer, inOffset);
-                            right = BitConverter.ToInt16(rawBuffer, inOffset + 2);
+                            left = mask.Length > 0 && mask[0] ? BitConverter.ToInt16(rawBuffer, inOffset) : (short)0;
+                            right = mask.Length > 1 && mask[1] ? BitConverter.ToInt16(rawBuffer, inOffset + 2) : (short)0;
                         }
                         else
                         {
@@ -387,8 +387,8 @@ namespace MxfPlayer.Services
 
                                 if (_channels == 2)
                                 {
-                                    outPtr[i * 2] = inPtr[0];
-                                    outPtr[i * 2 + 1] = inPtr[1];
+                                    outPtr[i * 2] = Mask.Length > 0 && Mask[0] ? inPtr[0] : (short)0;
+                                    outPtr[i * 2 + 1] = Mask.Length > 1 && Mask[1] ? inPtr[1] : (short)0;
                                     framesWritten++;
                                     continue;
                                 }

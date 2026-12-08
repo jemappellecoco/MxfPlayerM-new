@@ -9,6 +9,7 @@
         public string Height { get; set; } = "";
         public string FrameRate { get; set; } = "";
         public string AudioCount { get; set; } = "";
+        public int AudioChannelCount { get; set; }
         public string CommercialName { get; set; } = "";
         public string ScanType { get; set; } = "";
         public string ScanOrder { get; set; } = "";

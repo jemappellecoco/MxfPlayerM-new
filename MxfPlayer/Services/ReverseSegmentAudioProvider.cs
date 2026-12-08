@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using NAudio.Wave;
 
 namespace MxfPlayer.Services
@@ -115,19 +115,19 @@ namespace MxfPlayer.Services
         {
             if (_channels == 1)
             {
-                buffer[outOffset] = _reversedPcmData[sourceOffset];
-                buffer[outOffset + 1] = _reversedPcmData[sourceOffset + 1];
-                buffer[outOffset + 2] = _reversedPcmData[sourceOffset];
-                buffer[outOffset + 3] = _reversedPcmData[sourceOffset + 1];
+                buffer[outOffset] = Mask.Length > 0 && Mask[0] ? _reversedPcmData[sourceOffset] : (byte)0;
+                buffer[outOffset + 1] = Mask.Length > 0 && Mask[0] ? _reversedPcmData[sourceOffset + 1] : (byte)0;
+                buffer[outOffset + 2] = Mask.Length > 0 && Mask[0] ? _reversedPcmData[sourceOffset] : (byte)0;
+                buffer[outOffset + 3] = Mask.Length > 0 && Mask[0] ? _reversedPcmData[sourceOffset + 1] : (byte)0;
                 return;
             }
 
             if (_channels == 2)
             {
-                buffer[outOffset] = _reversedPcmData[sourceOffset];
-                buffer[outOffset + 1] = _reversedPcmData[sourceOffset + 1];
-                buffer[outOffset + 2] = _reversedPcmData[sourceOffset + 2];
-                buffer[outOffset + 3] = _reversedPcmData[sourceOffset + 3];
+                buffer[outOffset] = Mask.Length > 0 && Mask[0] ? _reversedPcmData[sourceOffset] : (byte)0;
+                buffer[outOffset + 1] = Mask.Length > 0 && Mask[0] ? _reversedPcmData[sourceOffset + 1] : (byte)0;
+                buffer[outOffset + 2] = Mask.Length > 1 && Mask[1] ? _reversedPcmData[sourceOffset + 2] : (byte)0;
+                buffer[outOffset + 3] = Mask.Length > 1 && Mask[1] ? _reversedPcmData[sourceOffset + 3] : (byte)0;
                 return;
             }
 

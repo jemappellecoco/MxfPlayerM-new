@@ -428,7 +428,7 @@ namespace MxfPlayer
             AppendMediaInfoLine("高度", $"{info.Height} pixels", HasSpecError(analysis, "高度錯誤", "影格尺寸錯誤"));
             AppendMediaInfoLine("影格率", $"{info.FrameRateDisplay} FPS", HasSpecError(analysis, "影格速率錯誤"));
             AppendMediaInfoLine("Drop Frame", info.DropFrame, HasSpecError(analysis, "時間碼模式錯誤"));
-            AppendMediaInfoLine("音訊聲道", info.AudioCount, HasSpecError(analysis, "音頻通道錯誤"));
+            AppendMediaInfoLine("音訊聲道", info.AudioChannelCount.ToString(), HasSpecError(analysis, "音頻通道錯誤"));
             AppendMediaInfoLine("格式名稱", info.CommercialName, HasSpecError(analysis, "格式錯誤"));
             AppendMediaInfoLine("掃描方式", info.ScanType, false);
             AppendMediaInfoLine("掃描順序", info.ScanOrder, HasSpecError(analysis, "場次順序錯誤"));
@@ -579,10 +579,9 @@ namespace MxfPlayer
 
                 if (_mediaCache.TryGetValue(file.FullPath, out var info))
                 {
-                    if (int.TryParse(info.AudioCount, out int parsedAudioCount) &&
-                        parsedAudioCount > 0)
+                    if (info.AudioChannelCount > 0)
                     {
-                        audioCount = parsedAudioCount;
+                        audioCount = info.AudioChannelCount;
                     }
 
                     _player.ConfigureVideoScan(info.ScanType);
@@ -1494,11 +1493,13 @@ namespace MxfPlayer
                 int h = scalePanel.ClientSize.Height;
                 if (h <= 0) return;
 
-                _meterAreaHeight = Math.Max(12, h - 4);
+                // Match the bars below the 26px channel header and 1px borders.
+                const int meterTop = 27;
+                _meterAreaHeight = Math.Max(0, h - 28);
 
                 foreach (double db in dbLabels)
                 {
-                    int y = _meterScale.DbToY(db, _meterAreaHeight);
+                    int y = meterTop + _meterScale.DbToY(db, _meterAreaHeight);
 
                     var lbl = new Label
                     {
@@ -1590,7 +1591,7 @@ namespace MxfPlayer
                 var barFill = new Panel
                 {
                     Dock = DockStyle.Bottom,
-                    Height = 8,
+                    Height = 0,
                     BackColor = Color.LimeGreen
                 };
 
@@ -1667,7 +1668,7 @@ namespace MxfPlayer
             if (_timelineLabelsPanel.ClientSize.Width <= 80)
                 return;
 
-            if (string.IsNullOrWhiteSpace(info.Som) || string.IsNullOrWhiteSpace(info.DurationTc))
+            if (string.IsNullOrWhiteSpace(info.DurationTc))
                 return;
 
             double fps = GetFpsFromInfo(info);
@@ -2768,7 +2769,7 @@ namespace MxfPlayer
                 if (bar.Parent == null) continue;
 
                 float level = levels[i];
-                bar.Height = _meterScale.LevelToBarHeight(level, meterHeight);
+                bar.Height = _meterScale.LevelToBarHeight(level, bar.Parent.ClientSize.Height);
             }
         }
 
@@ -2841,7 +2842,7 @@ namespace MxfPlayer
 
             foreach (var bar in _meterBars)
             {
-                bar.Height = 8;
+                bar.Height = 0;
             }
         }
 

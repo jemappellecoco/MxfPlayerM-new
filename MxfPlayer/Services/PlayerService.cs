@@ -2276,21 +2276,27 @@ namespace MxfPlayer.Services
                             }
                         }
 
-                        if (idx >= 0 && idx < 8)
+                        if (idx >= 0)
                         {
-                            float peak = CalculatePeakFromFrame(frame);
+                            // Flatten tracks in stream order: stereo L/R become CH1/CH2.
+                            int channelOffset = 0;
+                            for (int track = 0; track < idx; track++)
+                                channelOffset += _audioDecoders[_audioStreamIndices[track]].Ptr->ch_layout.nb_channels;
 
                             lock (_meterSamplesLock)
                             {
                                 long bucket = ptsMs / MeterSampleBucketMs;
                                 if (!_meterSamples.TryGetValue(bucket, out var samples))
                                     _meterSamples[bucket] = samples = new List<MeterSample>();
-                                samples.Add(new MeterSample
+                                for (int ch = 0; ch < frame->ch_layout.nb_channels && channelOffset + ch < 8; ch++)
                                 {
-                                    TimeMs = ptsMs,
-                                    Channel = idx,
-                                    Peak = peak
-                                });
+                                    samples.Add(new MeterSample
+                                    {
+                                        TimeMs = ptsMs,
+                                        Channel = channelOffset + ch,
+                                        Peak = CalculatePeakFromFrame(frame, ch)
+                                    });
+                                }
                             }
                         }
 
@@ -3313,49 +3319,36 @@ namespace MxfPlayer.Services
             if (fps <= 0) fps = 29.97;
             return (long)Math.Round(frameIndex * 1000.0 / fps);
         }
-        private float CalculatePeakFromFrame(AVFrame* frame)
+        private float CalculatePeakFromFrame(AVFrame* frame, int channel)
         {
-            float peak = 0f;
-            int samples = frame->nb_samples;
-            int channels = Math.Max(1, frame->ch_layout.nb_channels);
-            var fmt = (AVSampleFormat)frame->format;
+            int channels = frame->ch_layout.nb_channels;
+            if (channel < 0 || channel >= channels || frame->extended_data == null)
+                return 0f;
 
-            if (fmt == AVSampleFormat.AV_SAMPLE_FMT_S16)
-            {
-                short* data = (short*)frame->data[0];
-                int total = samples * channels;
+            var format = (AVSampleFormat)frame->format;
+            bool planar = ffmpeg.av_sample_fmt_is_planar(format) != 0;
+            var packedFormat = ffmpeg.av_get_packed_sample_fmt(format);
+            byte* data = frame->extended_data[planar ? channel : 0];
+            if (data == null) return 0f;
 
-                for (int i = 0; i < total; i++)
-                    peak = Math.Max(peak, GetInt16Peak(data[i]));
-            }
-            else if (fmt == AVSampleFormat.AV_SAMPLE_FMT_S16P)
+            double peak = 0;
+            for (int sample = 0; sample < frame->nb_samples; sample++)
             {
-                for (uint ch = 0; ch < channels; ch++)
+                int index = planar ? sample : sample * channels + channel;
+                double value = packedFormat switch
                 {
-                    short* data = (short*)frame->data[ch];
-                    for (int i = 0; i < samples; i++)
-                        peak = Math.Max(peak, GetInt16Peak(data[i]));
-                }
+                    AVSampleFormat.AV_SAMPLE_FMT_U8 => (((byte*)data)[index] - 128) / 128.0,
+                    AVSampleFormat.AV_SAMPLE_FMT_S16 => ((short*)data)[index] / 32768.0,
+                    AVSampleFormat.AV_SAMPLE_FMT_S32 => ((int*)data)[index] / 2147483648.0,
+                    AVSampleFormat.AV_SAMPLE_FMT_S64 => ((long*)data)[index] / 9223372036854775808.0,
+                    AVSampleFormat.AV_SAMPLE_FMT_FLT => ((float*)data)[index],
+                    AVSampleFormat.AV_SAMPLE_FMT_DBL => ((double*)data)[index],
+                    _ => 0
+                };
+                if (double.IsFinite(value))
+                    peak = Math.Max(peak, Math.Abs(value));
             }
-            else if (fmt == AVSampleFormat.AV_SAMPLE_FMT_S32)
-            {
-                int* data = (int*)frame->data[0];
-                int total = samples * channels;
-
-                for (int i = 0; i < total; i++)
-                    peak = Math.Max(peak, Math.Abs((long)data[i]) / 2147483648f);
-            }
-            else if (fmt == AVSampleFormat.AV_SAMPLE_FMT_S32P)
-            {
-                for (uint ch = 0; ch < channels; ch++)
-                {
-                    int* data = (int*)frame->data[ch];
-                    for (int i = 0; i < samples; i++)
-                        peak = Math.Max(peak, Math.Abs((long)data[i]) / 2147483648f);
-                }
-            }
-
-            return Math.Min(1f, peak);
+            return (float)Math.Min(1, peak);
         }
 
         private static float GetInt16Peak(short sample)

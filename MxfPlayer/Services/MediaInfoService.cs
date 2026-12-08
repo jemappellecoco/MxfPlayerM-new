@@ -43,6 +43,13 @@ namespace MxfPlayer.Services
             JsonElement video = default;
             JsonElement audio = default;
             JsonElement timecode = default;
+            int audioChannelCount = 0;
+            foreach (var track in tracks.EnumerateArray())
+            {
+                if (Get(track, "@type") == "Audio" &&
+                    int.TryParse(Get(track, "Channels"), out int channels))
+                    audioChannelCount += channels;
+            }
             foreach (var t in tracks.EnumerateArray())
             {
                 string type = Get(t, "@type");
@@ -75,8 +82,12 @@ namespace MxfPlayer.Services
             string frameCount = Get(video, "FrameCount");
 
             string som = Get(video, "TimeCode_FirstFrame");
+            if (string.IsNullOrWhiteSpace(som))
+                som = Get(timecode, "TimeCode_FirstFrame");
             string eom = Get(timecode, "TimeCode_LastFrame");
             string dropFrame = DetectDropFrame(video, timecode);
+            if (string.IsNullOrWhiteSpace(som))
+                som = dropFrame == "True" ? "00:00:00;00" : "00:00:00:00";
             string durationTc = BuildDurationTc(frameCount, fpsNum, fpsDen, dropFrame);
             string frameRateDisplay = FormatFrameRate(frameRate, fpsNum, fpsDen);
             var conformanceErrors = ExtractConformanceErrors(general);
@@ -97,6 +108,7 @@ namespace MxfPlayer.Services
                 FrameRateDisplay = frameRateDisplay,   // 顯示用：29.970 (30000/1001)
                 DropFrame = dropFrame,
                 AudioCount = Get(general, "AudioCount"),
+                AudioChannelCount = audioChannelCount,
                 CommercialName = Get(general, "Format_Commercial_IfAny"),
                 ScanType = Get(video, "ScanType"),
                 ScanOrder = ConvertScanOrder(Get(video, "ScanOrder")),
