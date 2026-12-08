@@ -2474,8 +2474,8 @@ namespace MxfPlayer
 
             btnFolder.Click += OnSelectFolder;
             btnRefresh.Click += OnRefreshFolder;
-            btnUp.Click += (_, _) => SelectRelativeGridFile(-1);
-            btnDown.Click += (_, _) => SelectRelativeGridFile(1);
+            btnUp.Click += async (_, _) => await PlayRelativeGridFileAsync(-1);
+            btnDown.Click += async (_, _) => await PlayRelativeGridFileAsync(1);
 
             pathBar.Controls.Add(_txtPath);
             pathBar.Controls.Add(btnDown);
@@ -2651,14 +2651,23 @@ namespace MxfPlayer
             }
         }
 
-        private void SelectRelativeGridFile(int offset)
+        private async Task PlayRelativeGridFileAsync(int offset)
         {
-            if (_gridFiles.Rows.Count == 0)
+            if (_isStartingPlayback || _gridFiles.Rows.Count == 0)
                 return;
 
             int currentIndex = _gridFiles.CurrentRow?.Index ?? (offset > 0 ? -1 : _gridFiles.Rows.Count);
             int nextIndex = Math.Clamp(currentIndex + offset, 0, _gridFiles.Rows.Count - 1);
-            SelectGridRow(nextIndex);
+            try
+            {
+                SelectGridRow(nextIndex);
+                if (_gridFiles.Rows[nextIndex].Tag is MediaFile file)
+                    await PlaySelectedFileAsync(file, resetRateToNormal: true);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show($"播放失敗：{ex.Message}");
+            }
         }
 
         private bool SelectFileInGrid(string fullPath)
