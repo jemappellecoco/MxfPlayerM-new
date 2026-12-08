@@ -18,6 +18,9 @@ namespace MxfPlayer.Services
         private float _playbackRate = 1.0f;
         private double _tempoRate = 1.0;
         private int _underrun;
+        private volatile bool _endOfStream;
+
+        public void MarkEndOfStream() => _endOfStream = true;
         private long _lastUnderrunLogTicks;
 
         public WaveFormat WaveFormat { get; }
@@ -36,7 +39,7 @@ namespace MxfPlayer.Services
 
         public bool ConsumeUnderrun()
         {
-            return Interlocked.Exchange(ref _underrun, 0) != 0;
+            return Interlocked.Exchange(ref _underrun, 0) != 0 && !_endOfStream;
         }
 
         private void MarkUnderrun(string reason, long startFrame, int framesRequested, int framesRead, int framesWritten)
@@ -84,6 +87,10 @@ namespace MxfPlayer.Services
 
             long timeMs = (long)Math.Round(frameIndex * 1000.0 / fps);
             if (timeMs < _baseTimeMs) return false;
+
+            // A completed source cannot supply a full device buffer past EOF.
+            // Read still delivers all remaining PCM and pads only its final tail.
+            if (_endOfStream) return true;
 
             long relativeMs = timeMs - _baseTimeMs;
             long targetOffsetBytes = MediaMsToSourceBytes(relativeMs);

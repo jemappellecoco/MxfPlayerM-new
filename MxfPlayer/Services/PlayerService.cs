@@ -694,6 +694,7 @@ namespace MxfPlayer.Services
                 var token = _audioCacheCts.Token;
                 string pcmPath = _pcmCachePath;
                 string path = CurrentPath;
+                var cacheProvider = _fileAudioProvider;
 
                 int? maxDurationMs = reverse
                     ? (int)Math.Ceiling(ReverseAudioCacheWindowMs * Math.Abs(effectiveRate) + GetReverseAudioRefreshBehindMs(effectiveRate))
@@ -701,7 +702,7 @@ namespace MxfPlayer.Services
 
                 _audioCacheTask = Task.Factory.StartNew(() =>
                 {
-                    CreatePcmCacheFile(path, pcmPath, cacheStartFrame, fps, token, maxDurationMs, GetForwardAudioTempoRate(effectiveRate));
+                    CreatePcmCacheFile(path, pcmPath, cacheStartFrame, fps, token, maxDurationMs, GetForwardAudioTempoRate(effectiveRate), cacheProvider.MarkEndOfStream);
                 }, token, TaskCreationOptions.LongRunning, TaskScheduler.Default);
 
                 if (keepPlaying)
@@ -1055,7 +1056,7 @@ namespace MxfPlayer.Services
             return Task.Run(() => WaitForAudioBuffer(frameIndex, fps, NormalizePlaybackRate(rate), timeoutMs));
         }
 
-        private void CreatePcmCacheFile(string path, string pcmPath, long startFrame, double fps, CancellationToken token, int? maxDurationMs = null, float audioTempoRate = 1.0f)
+        private void CreatePcmCacheFile(string path, string pcmPath, long startFrame, double fps, CancellationToken token, int? maxDurationMs = null, float audioTempoRate = 1.0f, Action? onEndOfStream = null)
         {
             lock (_ffmpegResourceLock)
             {
@@ -1086,7 +1087,7 @@ namespace MxfPlayer.Services
                     using (var output = new FileStream(pcmPath, FileMode.OpenOrCreate, FileAccess.Write,
                         FileShare.ReadWrite | FileShare.Delete, 4096, FileOptions.DeleteOnClose))
                     {
-                        DecodeToFile(output, token, maxDurationMs, TimeMsFromFrame(startFrame, fps));
+                        DecodeToFile(output, token, maxDurationMs, TimeMsFromFrame(startFrame, fps), onEndOfStream);
                     }
                 }
                 catch (OperationCanceledException) { }
@@ -2191,7 +2192,7 @@ namespace MxfPlayer.Services
 
             return peak;
         }
-        private void DecodeToFile(Stream output, CancellationToken token, int? maxDurationMs = null, long minOutputTimeMs = 0)
+        private void DecodeToFile(Stream output, CancellationToken token, int? maxDurationMs = null, long minOutputTimeMs = 0, Action? onEndOfStream = null)
         {
             AVPacket* packet = ffmpeg.av_packet_alloc();
             AVFrame* frame = ffmpeg.av_frame_alloc();
@@ -2218,7 +2219,14 @@ namespace MxfPlayer.Services
                     }
 
                     if (readRet < 0)
+                    {
+                        if (readRet == ffmpeg.AVERROR_EOF && !token.IsCancellationRequested)
+                        {
+                            output.Flush();
+                            onEndOfStream?.Invoke();
+                        }
                         break;
+                    }
 
                     int streamIndex = packet->stream_index;
 
@@ -2788,9 +2796,9 @@ namespace MxfPlayer.Services
             _playbackStartFrame = _currentFrameIndex;
             _playbackClock.Stop();
             StopWaveOutForReposition();
-            // At 16x a cache-tail wait should let the current full decoder catch
-            // up instead of seeking and decoding the same GOP again.
-            EnsureVideoDecoderNearCurrentFrame(forceRestart: _videoRate > -8.0f && _videoRate < 16.0f);
+            // Let the active decoder fill the buffer without seeking back and
+            // decoding the same GOP again. Start a window only if it has ended.
+            EnsureVideoDecoderNearCurrentFrame();
         }
 
         private void StallPlaybackForAudioBuffer()
@@ -2820,8 +2828,7 @@ namespace MxfPlayer.Services
                 ResetMediaClock(_currentFrameIndex);
             _isPlaybackStalledForVideo = false;
             _waitingForReverseStartup = false;
-            if (_videoRate >= 4.0f && _videoRate < 16.0f)
-                EnsureVideoDecoderNearCurrentFrame(forceRestart: true);
+            EnsureVideoDecoderNearCurrentFrame();
         }
 
         private void ResumePlaybackAfterAudioBufferIfReady()
@@ -2871,7 +2878,8 @@ namespace MxfPlayer.Services
                     requiredFrames = (int)Math.Min(_currentFrameIndex,
                         GetReverseStartupVideoBufferFramesForRate(_videoRate) * DisplayUnitsPerFrame - 1);
                 if (_videoRate >= 0)
-                    return continuousFrame - _currentFrameIndex >= requiredFrames;
+                    return continuousFrame - _currentFrameIndex >=
+                        Math.Min(requiredFrames, Math.Max(0, TotalDisplayUnits - 1 - _currentFrameIndex));
 
                 return _currentFrameIndex - continuousFrame >= requiredFrames;
             }

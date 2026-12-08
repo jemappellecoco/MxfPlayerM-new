@@ -313,6 +313,7 @@ namespace MxfPlayer
             Keys keyCode = keyData & Keys.KeyCode;
             return keyCode is >= Keys.A and <= Keys.Z
                 || keyCode is >= Keys.D0 and <= Keys.D9
+                || keyCode is >= Keys.NumPad0 and <= Keys.NumPad9
                 || keyCode is Keys.Space
                 || keyCode is Keys.OemMinus
                 || keyCode is Keys.Oemplus
@@ -371,10 +372,10 @@ namespace MxfPlayer
                     HandleMoveFastForward();
                     break;
                 case HotKeyAction.JumpBackward10:
-                    _ = HandleJump(-10);
+                    _ = HandleJump(-5);
                     break;
                 case HotKeyAction.JumpForward10:
-                    _ = HandleJump(10);
+                    _ = HandleJump(5);
                     break;
                 case HotKeyAction.JumpBackward5:
                     _ = HandleJump(-5);
@@ -647,12 +648,14 @@ namespace MxfPlayer
             ReleaseNowTimecodeInputFocus();
 
             bool isDifferentFile = !string.Equals(_player.CurrentPath, file.FullPath, StringComparison.OrdinalIgnoreCase);
+            bool restartFromBeginning = !isDifferentFile &&
+                _player.CurrentFrameIndex >= _player.LastFrameIndex;
 
-            long startTimeMs = !isDifferentFile
+            long startTimeMs = !isDifferentFile && !restartFromBeginning
                 ? _playbackController.GetCurrentTime()
                 : 0;
 
-            bool needsStart = isDifferentFile || !_player.IsAudioReady;
+            bool needsStart = isDifferentFile || restartFromBeginning || !_player.IsAudioReady;
             if (needsStart)
             {
                 _playbackController.Pause();
@@ -1340,6 +1343,7 @@ namespace MxfPlayer
                 BackColor = Color.FromArgb(58, 62, 67),
                 ForeColor = Color.Orange,
                 Font = nowTimecodeFont,
+                ImeMode = ImeMode.Disable,
                 MaxLength = 11,
                 TextAlign = HorizontalAlignment.Center,
                 Margin = new Padding(0, 3, 0, 0)
@@ -1383,7 +1387,7 @@ namespace MxfPlayer
                 if (char.IsDigit(e.KeyChar))
                 {
                     e.Handled = true;
-                    ReplaceNowTimecodeDigitAtCursor(e.KeyChar);
+                    ReplaceNowTimecodeDigitAtCursor((char)('0' + (int)char.GetNumericValue(e.KeyChar)));
                     return;
                 }
 
@@ -1784,8 +1788,8 @@ namespace MxfPlayer
             var btnPositiveLog = CreatePlaybackButton("▸|", 36);
             var btnMoveFastForward = CreatePlaybackButton("⏩", 36);
             var btnMoveLast = CreatePlaybackButton("⏭", 36);
-            var btnMinus10 = CreatePlaybackButton("-5", 60);
-            var btnPlus10 = CreatePlaybackButton("+5", 60);
+            var btnMinus5 = CreatePlaybackButton("-5", 60);
+            var btnPlus5 = CreatePlaybackButton("+5", 60);
             var btnMeters = CreatePlaybackButton("", 40);
             btnMeters.Image = CreateInlineMetersIcon(Color.LimeGreen);
             btnMeters.ImageAlign = ContentAlignment.MiddleCenter;
@@ -1799,8 +1803,8 @@ namespace MxfPlayer
                 btnMoveFastForward,
                 btnNegativeLog,
                 btnPositiveLog,
-                btnMinus10,
-                btnPlus10
+                btnMinus5,
+                btnPlus5
             );
             btnRow.Controls.Add(_lblRate);
             btnRow.Controls.Add(btnMoveFirst);
@@ -1811,8 +1815,8 @@ namespace MxfPlayer
             btnRow.Controls.Add(btnPositiveLog);
             btnRow.Controls.Add(btnMoveFastForward);
             btnRow.Controls.Add(btnMoveLast);
-            btnRow.Controls.Add(btnMinus10);
-            btnRow.Controls.Add(btnPlus10);
+            btnRow.Controls.Add(btnMinus5);
+            btnRow.Controls.Add(btnPlus5);
             btnRow.Controls.Add(btnMeters);
             btnMeters.Click += (_, _) => ToggleMetersWindow();
 
@@ -1868,8 +1872,8 @@ namespace MxfPlayer
             Button btnMoveFastForward,
             Button btnNegativeLog,
             Button btnPositiveLog,
-            Button btnMinus10,
-            Button btnPlus10)
+            Button btnMinus5,
+            Button btnPlus5)
         {
             btnPlay.Click += (_, _) => HandlePlay();
             btnPause.Click += (_, _) => HandlePause();
@@ -1879,8 +1883,8 @@ namespace MxfPlayer
             btnMoveFastForward.Click += (_, _) => HandleMoveFastForward();
             btnNegativeLog.Click += (_, _) => HandleNegativeLog();
             btnPositiveLog.Click += (_, _) => HandlePositiveLog();
-            btnMinus10.Click += async (_, _) => await HandleJump(-10);
-            btnPlus10.Click += async (_, _) => await HandleJump(10);
+            btnMinus5.Click += async (_, _) => await HandleJump(-5);
+            btnPlus5.Click += async (_, _) => await HandleJump(5);
         }
 
         private void ToggleMetersWindow()
@@ -1994,7 +1998,21 @@ namespace MxfPlayer
 
         private async void HandlePlay()
         {
-            if (!TryGetSelectedMediaFile(out var file) || file == null)
+            if (_isStartingPlayback)
+                return;
+
+            // Continue the loaded clip even when another row is selected.
+            // Double-clicking a row explicitly opens a different clip.
+            MediaFile? file;
+            if (!string.IsNullOrWhiteSpace(_player.CurrentPath))
+            {
+                file = new MediaFile
+                {
+                    FullPath = _player.CurrentPath,
+                    FileName = Path.GetFileName(_player.CurrentPath)
+                };
+            }
+            else if (!TryGetSelectedMediaFile(out file) || file == null)
                 return;
 
             try

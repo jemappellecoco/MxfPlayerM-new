@@ -44,8 +44,7 @@ internal sealed class Direct3D11FrameRenderer : IDisposable
     public Direct3D11FrameRenderer(IntPtr window, int width, int height)
     {
         // Hardware only: do not silently report software WARP rendering as GPU use.
-        D3D11CreateDevice(IntPtr.Zero, DriverType.Hardware, DeviceCreationFlags.BgraSupport,
-            new[] { FeatureLevel.Level_11_0, FeatureLevel.Level_10_1, FeatureLevel.Level_10_0 },
+        D3D11CreateDevice(IntPtr.Zero, DriverType.Hardware, DeviceCreationFlags.BgraSupport, null!,
             out _device, out _, out _context).CheckError();
         try
         {
