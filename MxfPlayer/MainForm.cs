@@ -2501,6 +2501,8 @@ namespace MxfPlayer
 
             _gridFiles = new DataGridView
             {
+                AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill,
+                AllowUserToResizeColumns = true,
                 Dock = DockStyle.Fill,
                 BackgroundColor = Color.FromArgb(70, 74, 79),
                 BorderStyle = BorderStyle.FixedSingle,
@@ -2530,12 +2532,12 @@ namespace MxfPlayer
                 }
             };
 
-            _gridFiles.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "檔案名", Width = 300 });
-            _gridFiles.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "入點", Width = 120 });
-            _gridFiles.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "出點", Width = 120 });
-            _gridFiles.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "時長", Width = 120 });
-            _gridFiles.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "副檔名", Width = 70 });
-            _gridFiles.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "格式檢查", Width = 100 });
+            _gridFiles.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "檔案名", FillWeight = 300, MinimumWidth = 120 });
+            _gridFiles.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "入點", FillWeight = 120, MinimumWidth = 90 });
+            _gridFiles.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "出點", FillWeight = 120, MinimumWidth = 90 });
+            _gridFiles.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "時長", FillWeight = 120, MinimumWidth = 90 });
+            _gridFiles.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "副檔名", FillWeight = 70, MinimumWidth = 60 });
+            _gridFiles.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "格式檢查", FillWeight = 100, MinimumWidth = 80 });
 
             _gridFiles.CellClick += OnGridFileClick;
             _gridFiles.CellDoubleClick += OnGridFileDoubleClick;
