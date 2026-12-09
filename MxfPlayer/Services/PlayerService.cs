@@ -1261,7 +1261,13 @@ namespace MxfPlayer.Services
                     if (duration > 0)
                     {
                         double seconds = duration * ffmpeg.av_q2d(timeBase);
-                        return Math.Max(1, (long)Math.Ceiling(seconds * fps));
+                        double estimatedFrames = seconds * fps;
+                        double nearestFrameCount = Math.Round(estimatedFrames);
+                        // Rational rates can produce 55.00000000000001 for 55
+                        // frames. Do not wait for a nonexistent extra EOF frame.
+                        if (Math.Abs(estimatedFrames - nearestFrameCount) < 0.000001)
+                            estimatedFrames = nearestFrameCount;
+                        return Math.Max(1, (long)Math.Ceiling(estimatedFrames));
                     }
                 }
             }
