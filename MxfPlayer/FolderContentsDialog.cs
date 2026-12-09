@@ -1,5 +1,6 @@
 ﻿using System;
 using System.IO;
+using System.Text;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
@@ -12,6 +13,7 @@ namespace MxfPlayer
         private const uint SelectCurrentFolderId = 1001;
         private const int Cancelled = unchecked((int)0x800704C7);
         private IFileDialog? _dialog;
+        private DialogLayoutWindow? _layoutWindow;
         public string SelectedPath { get; private set; } = "";
         private readonly string _initialPath;
 
@@ -52,6 +54,79 @@ namespace MxfPlayer
             }
         }
 
+        private void AttachLayout(IFileDialog dialog)
+        {
+            ((IOleWindow)dialog).GetWindow(out IntPtr window);
+            if (_layoutWindow == null && window != IntPtr.Zero)
+                _layoutWindow = new DialogLayoutWindow(window, dialog);
+            AlignFolderButtons(dialog);
+        }
+
+        private sealed class DialogLayoutWindow : NativeWindow
+        {
+            private readonly IFileDialog _dialog;
+            private bool _arranging;
+            public DialogLayoutWindow(IntPtr window, IFileDialog dialog)
+            {
+                _dialog = dialog;
+                AssignHandle(window);
+            }
+            public void Detach()
+            {
+                if (Handle != IntPtr.Zero) ReleaseHandle();
+            }
+            protected override void WndProc(ref Message message)
+            {
+                int id = message.Msg;
+                base.WndProc(ref message);
+                // Run after Windows finishes its own resize layout, in the same
+                // message dispatch, rather than racing it with a polling timer.
+                if (Handle == IntPtr.Zero || _arranging ||
+                    id is not (0x0005 or 0x0047 or 0x02E0)) return;
+                _arranging = true;
+                try { AlignFolderButtons(_dialog); }
+                finally { _arranging = false; }
+            }
+        }
+
+        private static void AlignFolderButtons(IFileDialog dialog)
+        {
+            ((IOleWindow)dialog).GetWindow(out IntPtr window);
+            IntPtr select = IntPtr.Zero;
+            EnumChildWindows(window, (child, _) =>
+            {
+                var text = new StringBuilder(128);
+                GetWindowText(child, text, text.Capacity);
+                if (text.ToString().Replace("&", "") != "選擇目前資料夾") return true;
+                select = child;
+                return false;
+            }, IntPtr.Zero);
+            IntPtr cancel = GetDlgItem(window, 2);
+            if (select == IntPtr.Zero || cancel == IntPtr.Zero) return;
+            if (!GetWindowRect(select, out var selectBounds) ||
+                !GetWindowRect(cancel, out var cancelBounds) ||
+                !GetClientRect(window, out var clientBounds)) return;
+            double scale = GetDpiForWindow(window) / 96.0;
+            int gap = (int)Math.Round(8 * scale);
+            int margin = (int)Math.Round(12 * scale);
+            int selectWidth = selectBounds.Right - selectBounds.Left;
+            int cancelWidth = cancelBounds.Right - cancelBounds.Left;
+            int height = Math.Max(selectBounds.Bottom - selectBounds.Top, cancelBounds.Bottom - cancelBounds.Top);
+            var corner = new NativePoint { X = clientBounds.Right - margin, Y = clientBounds.Bottom - margin };
+            ClientToScreen(window, ref corner);
+            MoveButton(cancel, corner.X - cancelWidth, corner.Y - height, cancelWidth, height);
+            MoveButton(select, corner.X - cancelWidth - gap - selectWidth, corner.Y - height, selectWidth, height);
+        }
+
+        private static void MoveButton(IntPtr button, int x, int y, int width, int height)
+        {
+            if (GetWindowRect(button, out var current) && current.Left == x && current.Top == y &&
+                current.Right - current.Left == width && current.Bottom - current.Top == height) return;
+            var point = new NativePoint { X = x, Y = y };
+            ScreenToClient(GetParent(button), ref point);
+            SetWindowPos(button, IntPtr.Zero, point.X, point.Y, width, height, 0x14);
+        }
+
         private static string GetPath(IShellItem item)
         {
             item.GetDisplayName(0x80058000, out IntPtr value); // SIGDN_FILESYSPATH
@@ -61,6 +136,8 @@ namespace MxfPlayer
 
         public void Dispose()
         {
+            _layoutWindow?.Detach();
+            _layoutWindow = null;
             if (_dialog == null) return;
             Marshal.ReleaseComObject(_dialog);
             _dialog = null;
@@ -98,8 +175,18 @@ namespace MxfPlayer
                 return 0;
             }
             public int OnFolderChanging(IFileDialog dialog, IShellItem folder) => 0;
-            public int OnFolderChange(IFileDialog dialog) { HideFileConfirmation(dialog); return 0; }
-            public int OnSelectionChange(IFileDialog dialog) { HideFileConfirmation(dialog); return 0; }
+            public int OnFolderChange(IFileDialog dialog)
+            {
+                HideFileConfirmation(dialog);
+                _owner.AttachLayout(dialog);
+                return 0;
+            }
+            public int OnSelectionChange(IFileDialog dialog)
+            {
+                HideFileConfirmation(dialog);
+                _owner.AttachLayout(dialog);
+                return 0;
+            }
             public int OnShareViolation(IFileDialog dialog, IShellItem item, out uint response) { response = 0; return 0; }
             public int OnTypeChange(IFileDialog dialog) => 0;
             public int OnOverwrite(IFileDialog dialog, IShellItem item, out uint response) { response = 0; return 0; }
@@ -107,6 +194,30 @@ namespace MxfPlayer
             public int OnCheckButtonToggled(IFileDialogCustomize customize, uint control, [MarshalAs(UnmanagedType.Bool)] bool value) => 0;
             public int OnControlActivating(IFileDialogCustomize customize, uint control) => 0;
         }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct NativeRect { public int Left, Top, Right, Bottom; }
+        [StructLayout(LayoutKind.Sequential)]
+        private struct NativePoint { public int X, Y; }
+        private delegate bool EnumWindowCallback(IntPtr window, IntPtr parameter);
+        [DllImport("user32.dll")]
+        private static extern bool EnumChildWindows(IntPtr parent, EnumWindowCallback callback, IntPtr parameter);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int GetWindowText(IntPtr window, StringBuilder text, int length);
+        [DllImport("user32.dll")]
+        private static extern bool GetClientRect(IntPtr window, out NativeRect bounds);
+        [DllImport("user32.dll")]
+        private static extern bool ClientToScreen(IntPtr window, ref NativePoint point);
+        [DllImport("user32.dll")]
+        private static extern bool GetWindowRect(IntPtr window, out NativeRect bounds);
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetParent(IntPtr window);
+        [DllImport("user32.dll")]
+        private static extern bool ScreenToClient(IntPtr window, ref NativePoint point);
+        [DllImport("user32.dll")]
+        private static extern uint GetDpiForWindow(IntPtr window);
+        [DllImport("user32.dll")]
+        private static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
 
         [DllImport("user32.dll")]
         private static extern IntPtr GetDlgItem(IntPtr dialog, int id);
