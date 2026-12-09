@@ -1135,7 +1135,9 @@ namespace MxfPlayer
                     g.DrawRectangle(pen, 2, 8, 14, 9);
                     break;
                 case MenuIconKind.Power:
-                    g.DrawArc(pen, 3, 5, 12, 12, 35, 290);
+                    g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                    // Leave room for the stroke and keep the power-symbol gap at the top.
+                    g.DrawArc(pen, 3, 4, 12, 12, -45, 270);
                     g.DrawLine(pen, 9, 2, 9, 9);
                     break;
                 case MenuIconKind.Play:
@@ -1850,7 +1852,7 @@ namespace MxfPlayer
 
                     _isFullScreen = true;
                     _mainSplit.Panel2Collapsed = true;
-                    if (MainMenuStrip != null) MainMenuStrip.Visible = false;
+                    if (MainMenuStrip != null) MainMenuStrip.Visible = true;
                     MinimumSize = Size.Empty;
                     WindowState = FormWindowState.Normal;
                     FormBorderStyle = FormBorderStyle.None;
