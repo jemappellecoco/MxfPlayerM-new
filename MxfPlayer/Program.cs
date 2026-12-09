@@ -1,5 +1,4 @@
-using LibVLCSharp.Shared;
-using MxfPlayer;
+﻿using MxfPlayer;
 using System;
 using System.Windows.Forms;
 
@@ -11,7 +10,6 @@ namespace MxfPlayer
         static void Main()
         {
             ApplicationConfiguration.Initialize();
-            Core.Initialize();
             Application.Run(new MainForm());
         }
     }

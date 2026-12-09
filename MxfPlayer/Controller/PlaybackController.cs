@@ -12,7 +12,7 @@ namespace MxfPlayer.Controllers
   
     
         public float CurrentRate { get; private set; } = 1.0f;
-        public PlaybackController(PlayerService player, System.Windows.Forms.Timer meterTimer, Action resetMeters)
+        public PlaybackController(PlayerService player, System.Windows.Forms.Timer meterTimer)
         {
             _player = player;
             _meterTimer = meterTimer;

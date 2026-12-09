@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -12,9 +12,7 @@ namespace MxfPlayer
         OpenFiles,
         OpenFolder,
         Quit,
-        Play,
-        Pause,
-        PlayPause,
+        PlayPause = 5,
         StepBackward,
         StepForward,
         MoveFirst,
@@ -34,7 +32,9 @@ namespace MxfPlayer
         ToggleChannel5,
         ToggleChannel6,
         ToggleChannel7,
-        ToggleChannel8
+        ToggleChannel8,
+        ToggleFullScreen,
+        ExitFullScreen
     }
 
     public sealed record HotKeyDefinition(HotKeyAction Action, string DisplayName);
@@ -52,8 +52,6 @@ namespace MxfPlayer
             new(HotKeyAction.OpenFiles, "Open files"),
             new(HotKeyAction.OpenFolder, "Open folder"),
             new(HotKeyAction.Quit, "Quit"),
-            new(HotKeyAction.Play, "Play"),
-            new(HotKeyAction.Pause, "Pause"),
             new(HotKeyAction.PlayPause, "Play/Pause"),
             new(HotKeyAction.StepBackward, "Step backward"),
             new(HotKeyAction.StepForward, "Step forward"),
@@ -74,7 +72,9 @@ namespace MxfPlayer
             new(HotKeyAction.ToggleChannel5, "Toggle CH5"),
             new(HotKeyAction.ToggleChannel6, "Toggle CH6"),
             new(HotKeyAction.ToggleChannel7, "Toggle CH7"),
-            new(HotKeyAction.ToggleChannel8, "Toggle CH8")
+            new(HotKeyAction.ToggleChannel8, "Toggle CH8"),
+            new(HotKeyAction.ToggleFullScreen, "全螢幕／還原版面"),
+            new(HotKeyAction.ExitFullScreen, "離開全螢幕")
         };
 
         public static Dictionary<HotKeyAction, Keys> CreateDefaultBindings()
@@ -103,7 +103,9 @@ namespace MxfPlayer
                 [HotKeyAction.ToggleChannel5] = Keys.Alt | Keys.D5,
                 [HotKeyAction.ToggleChannel6] = Keys.Alt | Keys.D6,
                 [HotKeyAction.ToggleChannel7] = Keys.Alt | Keys.D7,
-                [HotKeyAction.ToggleChannel8] = Keys.Alt | Keys.D8
+                [HotKeyAction.ToggleChannel8] = Keys.Alt | Keys.D8,
+                [HotKeyAction.ToggleFullScreen] = Keys.F11,
+                [HotKeyAction.ExitFullScreen] = Keys.Escape
             };
         }
 
@@ -125,7 +127,7 @@ namespace MxfPlayer
                 var saved = JsonSerializer.Deserialize<Dictionary<string, string>>(json) ?? new();
                 foreach ((string actionName, string shortcutText) in saved)
                 {
-                    if (!Enum.TryParse(actionName, out HotKeyAction action))
+                    if (!Enum.TryParse(actionName, out HotKeyAction action) || !Enum.IsDefined(action))
                         continue;
 
                     if (string.IsNullOrWhiteSpace(shortcutText))

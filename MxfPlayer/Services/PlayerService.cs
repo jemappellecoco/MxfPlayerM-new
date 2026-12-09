@@ -37,9 +37,7 @@ namespace MxfPlayer.Services
         private BufferedWaveProvider? _frameAudioProvider;
         private int _frameAudioSampleRate;
         private MxfAudioProvider? _fileAudioProvider;
-        private MemoryPcmAudioProvider? _memoryAudioProvider;
         private SlidingPcmAudioProvider? _slidingAudioProvider;
-        private ReverseSegmentAudioProvider? _reverseAudioProvider;
         private double _audioFps = 29.97;
         private int _audioSampleRate = 48000;
         private int _pcmOutputChannels;
@@ -120,7 +118,7 @@ namespace MxfPlayer.Services
         public bool[] ChannelMask = new bool[8] { true, true, true, true, true, true, true, true };
         public string CurrentPath { get; private set; } = string.Empty;
         public int CurrentAudioCount { get; private set; }
-        public bool IsAudioReady => _waveOut != null && (_fileAudioProvider != null || _slidingAudioProvider != null || _reverseAudioProvider != null);
+        public bool IsAudioReady => _waveOut != null && (_fileAudioProvider != null || _slidingAudioProvider != null);
         public bool IsPlaying => _isVideoPlaying;
         public long CurrentFrameIndex => MediaFrameFromDisplayIndex(Interlocked.Read(ref _currentFrameIndex));
 
@@ -646,7 +644,6 @@ namespace MxfPlayer.Services
                 _fileAudioProvider?.Dispose();
                 _fileAudioProvider = null;
                 _slidingAudioProvider = null;
-                _reverseAudioProvider = null;
                 _reverseSegment = null;
 
                 if (!string.IsNullOrEmpty(_pcmCachePath))
@@ -766,8 +763,6 @@ namespace MxfPlayer.Services
                     // Rapid rate changes must never see an uninitialized WaveOut.
                     waveOut.Init(provider);
                     _waveOut = waveOut;
-                    _reverseAudioProvider = null;
-                    _memoryAudioProvider = null;
                     _slidingAudioProvider = provider;
                     _reverseSegment = new ReversePlaybackSegment
                     {
@@ -1019,7 +1014,7 @@ namespace MxfPlayer.Services
             while (sw.ElapsedMilliseconds < timeoutMs)
             {
                 if (_disposed) return false;
-                if (_fileAudioProvider == null && _slidingAudioProvider == null && _reverseAudioProvider == null)
+                if (_fileAudioProvider == null && _slidingAudioProvider == null)
                 {
                     if (rate >= 0 || _audioCacheTask == null || _audioCacheTask.IsCompleted)
                         return false;
@@ -1031,9 +1026,7 @@ namespace MxfPlayer.Services
                 bool available;
                 if (rate < 0)
                 {
-                    available = _reverseAudioProvider != null
-                        ? _reverseAudioProvider.HasFrameData(frameIndex, 500)
-                        : _slidingAudioProvider != null
+                    available = _slidingAudioProvider != null
                             ? _slidingAudioProvider.IsReverseFrameDataAvailable(frameIndex, fps, 500)
                             : _fileAudioProvider != null && _fileAudioProvider.IsReverseFrameDataAvailable(frameIndex, fps, 500);
                 }
@@ -1936,18 +1929,6 @@ namespace MxfPlayer.Services
             UpdateFilterGraph(rate);
 
         }
-        private readonly float[] _channelLevels = new float[8];
-        private readonly object _levelLock = new();
-
-        public float GetChannelLevel(int index)
-        {
-            if (index < 0 || index >= _channelLevels.Length) return 0f;
-
-            lock (_levelLock)
-            {
-                return _channelLevels[index];
-            }
-        }
         public void UpdateFilterGraph(float rate)
         {
             lock (_lock)
@@ -2457,8 +2438,6 @@ namespace MxfPlayer.Services
                 return;
             }
 
-            if (_memoryAudioProvider != null)
-                _memoryAudioProvider.PlaybackRate = effectiveRate;
             if (_slidingAudioProvider != null)
                 _slidingAudioProvider.PlaybackRate = GetReverseAudioProviderRate(effectiveRate);
 
@@ -2862,8 +2841,7 @@ namespace MxfPlayer.Services
         {
             if (_videoRate < 0)
                 return CurrentAudioCount <= 0 ||
-                    (_slidingAudioProvider != null && _slidingAudioProvider.IsReverseFrameDataAvailable(frameIndex, _audioFps, 250)) ||
-                    (_reverseAudioProvider != null && _reverseAudioProvider.HasFrameData(frameIndex, 250));
+                    (_slidingAudioProvider != null && _slidingAudioProvider.IsReverseFrameDataAvailable(frameIndex, _audioFps, 250));
             if (CurrentAudioCount <= 0)
                 return true;
 
@@ -3073,10 +3051,8 @@ namespace MxfPlayer.Services
             bool hasData = _videoRate < 0
                 ? (_reverseSegment != null &&
                    _reverseSegment.Contains(frameIndex, _videoRate) &&
-                   ((_slidingAudioProvider != null &&
-                     _slidingAudioProvider.IsReverseFrameDataAvailable(frameIndex, fps, 250)) ||
-                    (_reverseAudioProvider != null &&
-                     _reverseAudioProvider.HasFrameData(frameIndex, 250))))
+                   (_slidingAudioProvider != null &&
+                     _slidingAudioProvider.IsReverseFrameDataAvailable(frameIndex, fps, 250)))
                 : (_fileAudioProvider != null &&
                    Math.Abs(_forwardAudioCacheRate - _videoRate) <= 0.001f &&
                    (_isVideoPlaying || _fileAudioProvider.IsCompleteFrameDataAvailable(Math.Max(0, frameIndex - 1), fps)) &&
@@ -3100,11 +3076,9 @@ namespace MxfPlayer.Services
             if (_videoRate < 0)
             {
                 _slidingAudioProvider?.SeekFrame(frameIndex, fps);
-                _reverseAudioProvider?.SeekFrame(frameIndex);
             }
             else
                 _fileAudioProvider?.SeekFrame(frameIndex, fps);
-            _memoryAudioProvider?.SeekFrame(frameIndex, fps);
         }
 
         public Task PlayFrameAudioAsync(long frameIndex, double fps)
@@ -3351,11 +3325,6 @@ namespace MxfPlayer.Services
             return (float)Math.Min(1, peak);
         }
 
-        private static float GetInt16Peak(short sample)
-        {
-            int magnitude = sample == short.MinValue ? 32768 : Math.Abs(sample);
-            return magnitude / 32768f;
-        }
 
         private void StopAudioBridgeCore()
         {
@@ -3389,9 +3358,7 @@ namespace MxfPlayer.Services
                 _fileAudioProvider = null;
                 _forwardAudioCacheRate = 1.0f;
 
-                _memoryAudioProvider = null;
                 _slidingAudioProvider = null;
-                _reverseAudioProvider = null;
                 _reverseSegment = null;
                 _waveProvider?.ClearBuffer();
 
@@ -3405,10 +3372,6 @@ namespace MxfPlayer.Services
 
             CloseDecodeResources();
 
-            lock (_levelLock)
-            {
-                Array.Clear(_channelLevels, 0, _channelLevels.Length);
-            }
 
             _videoCts?.Dispose();
             _videoCts = null;

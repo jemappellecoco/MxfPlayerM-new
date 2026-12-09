@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Linq;
@@ -328,6 +328,7 @@ namespace MxfPlayer
         {
             var editor = new ShortcutEditorTextBox
             {
+                ImeMode = ImeMode.Disable,
                 Visible = false,
                 BorderStyle = BorderStyle.FixedSingle,
                 BackColor = _selection,
@@ -460,7 +461,7 @@ namespace MxfPlayer
         private void OnShortcutEditorKeyDown(object? sender, KeyEventArgs e)
         {
             Keys keyCode = e.KeyData & Keys.KeyCode;
-            if (keyCode == Keys.None)
+            if (keyCode == Keys.None || keyCode == Keys.ProcessKey || keyCode == Keys.Packet)
                 return;
 
             if (_editingShortcutItem?.Tag is not HotKeyAction action)
@@ -620,7 +621,7 @@ namespace MxfPlayer
                 BackColor = _background
             };
 
-            var cancel = CreateActionButton("CANCEL");
+            var cancel = CreateActionButton("Cancel");
             cancel.DialogResult = DialogResult.Cancel;
             var save = CreateActionButton("Save");
             save.Click += (_, _) =>
@@ -662,7 +663,11 @@ namespace MxfPlayer
             var button = new Button
             {
                 Text = text,
-                Size = new Size(54, 28),
+                Size = new Size(76, 30),
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                MinimumSize = new Size(76, 30),
+                Padding = new Padding(10, 2, 10, 2),
                 FlatStyle = FlatStyle.Flat,
                 BackColor = Color.FromArgb(74, 84, 90),
                 ForeColor = Color.White,
@@ -688,7 +693,7 @@ namespace MxfPlayer
                 action = string.IsNullOrEmpty(dynamicAction) ? null : dynamicAction;
             }
 
-            var button = new Button
+            var button = new KeyboardPreviewButton
             {
                 Text = action == null ? label : $"{label}\n{action}",
                 Left = left,
@@ -700,13 +705,16 @@ namespace MxfPlayer
                 ForeColor = assigned ? Color.Black : disabled ? Color.FromArgb(38, 42, 45) : Color.White,
                 Font = new Font("Microsoft JhengHei", action == null ? 8.5f : 7f, action == null ? FontStyle.Bold : FontStyle.Regular),
                 TextAlign = ContentAlignment.MiddleCenter,
+                Padding = Padding.Empty,
                 TabStop = false
             };
+            FitKeyboardButtonText(button, action != null);
             button.FlatAppearance.BorderColor = disabled ? _keyDisabled : _border;
             button.FlatAppearance.MouseDownBackColor = assigned ? Color.FromArgb(0, 200, 210) : Color.FromArgb(72, 76, 82);
             button.FlatAppearance.MouseOverBackColor = assigned ? Color.FromArgb(0, 235, 240) : Color.FromArgb(55, 60, 64);
 
             parent.Controls.Add(button);
+            button.SizeChanged += (_, _) => FitKeyboardButtonText(button, button.Text.Contains('\n'));
             _keyboardButtons.Add(new KeyboardKeyButton(button, label, actualKeyCode, disabled));
         }
 
@@ -738,9 +746,54 @@ namespace MxfPlayer
                     "Microsoft JhengHei",
                     string.IsNullOrEmpty(actionText) ? 8.5f : 7f,
                     string.IsNullOrEmpty(actionText) ? FontStyle.Bold : FontStyle.Regular);
+                FitKeyboardButtonText(button, !string.IsNullOrEmpty(actionText));
                 button.FlatAppearance.BorderColor = _border;
                 button.FlatAppearance.MouseDownBackColor = assigned ? Color.FromArgb(0, 200, 210) : Color.FromArgb(72, 76, 82);
                 button.FlatAppearance.MouseOverBackColor = assigned ? Color.FromArgb(0, 235, 240) : Color.FromArgb(55, 60, 64);
+            }
+        }
+
+        private sealed class KeyboardPreviewButton : Button
+        {
+            public KeyboardPreviewButton()
+            {
+                SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                    ControlStyles.OptimizedDoubleBuffer, true);
+            }
+
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                // Use identical text bounds with and without keyboard focus.
+                e.Graphics.Clear(BackColor);
+                using var border = new Pen(FlatAppearance.BorderColor);
+                e.Graphics.DrawRectangle(border, 0, 0, Width - 1, Height - 1);
+                var textBounds = Rectangle.Inflate(ClientRectangle, -4, -3);
+                TextRenderer.DrawText(e.Graphics, Text, Font, textBounds, ForeColor,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter |
+                    TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+            }
+        }
+
+        private static void FitKeyboardButtonText(Button button, bool hasAction)
+        {
+            // Measure every line so narrow keys retain complete action names.
+            float size = hasAction ? 7f : 8.5f;
+            var style = hasAction ? FontStyle.Regular : FontStyle.Bold;
+            while (true)
+            {
+                var font = new Font("Microsoft JhengHei", size, style);
+                var measured = TextRenderer.MeasureText(button.Text, font,
+                    new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPadding);
+                if ((measured.Width <= button.ClientSize.Width - 8 &&
+                     measured.Height <= button.ClientSize.Height - 6) || size <= 5.5f)
+                {
+                    var previousFont = button.Font;
+                    button.Font = font;
+                    previousFont.Dispose();
+                    return;
+                }
+                font.Dispose();
+                size -= 0.25f;
             }
         }
 
@@ -784,8 +837,6 @@ namespace MxfPlayer
                 HotKeyAction.OpenFiles => "Open",
                 HotKeyAction.OpenFolder => "Folder",
                 HotKeyAction.Quit => "Quit",
-                HotKeyAction.Play => "Play",
-                HotKeyAction.Pause => "Pause",
                 HotKeyAction.PlayPause => "Play/Pause",
                 HotKeyAction.StepBackward => "Step -",
                 HotKeyAction.StepForward => "Step +",

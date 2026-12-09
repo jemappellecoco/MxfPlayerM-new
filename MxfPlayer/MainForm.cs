@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Windows.Forms;
@@ -24,12 +24,10 @@ namespace MxfPlayer
         private readonly MediaSpecService _mediaSpec = new();
         private readonly Dictionary<string, MediaInfoResult> _mediaCache = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, CachedMediaAnalysis> _analysisMemory = new(StringComparer.OrdinalIgnoreCase);
-        private readonly AudioMixerService _audioMixer = new();
         private readonly PlaybackController _playbackController;
         private Dictionary<HotKeyAction, Keys> _hotKeyBindings = HotKeySettings.Load();
         private readonly MainHotKeyMessageFilter _hotKeyMessageFilter;
         private Panel _timelineLabelsPanel = null!;
-        private readonly Random _rnd = new();
         private Direct3DVideoView _videoView = null!;
         private TextBox _txtPath = null!;
         private DataGridView _gridFiles = null!;
@@ -40,6 +38,14 @@ namespace MxfPlayer
         private Label _lblDur = null!;
         private Label _lblRemain = null!;
         private Button _btnInlineMeters = null!;
+        private Button _btnFullScreen = null!;
+        private SplitContainer _mainSplit = null!;
+        private bool _isFullScreen;
+        private Rectangle _windowedBounds;
+        private FormWindowState _windowedState;
+        private FormBorderStyle _windowedBorder;
+        private Size _windowedMinimumSize;
+        private bool _windowedMenuVisible;
         private Label _lblFileCount = null!;
         private Label _lblTotalSize = null!;
         private TrackBar _timeline = null!;
@@ -102,7 +108,7 @@ namespace MxfPlayer
             InitUI();
             ConfigureFileDrop(this);
             InitTimer();
-            _playbackController = new PlaybackController(_player, _meterTimer, ResetMeters);
+            _playbackController = new PlaybackController(_player, _meterTimer);
             StartMeterLevelWorker();
             SizeChanged += (_, _) => _videoView.SetWindowVisible(WindowState != FormWindowState.Minimized);
             this.FormClosing += async (s, e) =>
@@ -162,6 +168,7 @@ namespace MxfPlayer
                 SplitterWidth = 6
             };
             Controls.Add(mainSplit);
+            _mainSplit = mainSplit;
 
             BuildMenu();
 
@@ -261,6 +268,9 @@ namespace MxfPlayer
             if (!TryGetHotKeyAction(keyData, out HotKeyAction action))
                 return false;
 
+            if (action == HotKeyAction.ExitFullScreen && !_isFullScreen)
+                return false;
+
             ExecuteHotKeyAction(action);
             return true;
         }
@@ -295,6 +305,10 @@ namespace MxfPlayer
 
         private bool ShouldHandleHotKey(Keys keyData)
         {
+            if (TryGetHotKeyAction(keyData, out var action) &&
+                action is HotKeyAction.ToggleFullScreen or HotKeyAction.ExitFullScreen)
+                return true;
+
             if (_lblNow != null && _lblNow.Focused)
                 return !_isEditingNowTimecode;
 
@@ -341,12 +355,6 @@ namespace MxfPlayer
                 case HotKeyAction.Quit:
                     Close();
                     break;
-                case HotKeyAction.Play:
-                    HandlePlay();
-                    break;
-                case HotKeyAction.Pause:
-                    HandlePause();
-                    break;
                 case HotKeyAction.PlayPause:
                     if (_meterTimer.Enabled)
                         HandlePause();
@@ -388,6 +396,12 @@ namespace MxfPlayer
                     break;
                 case HotKeyAction.ToggleInlineMeters:
                     ToggleInlineMeters();
+                    break;
+                case HotKeyAction.ToggleFullScreen:
+                    ToggleFullScreen();
+                    break;
+                case HotKeyAction.ExitFullScreen:
+                    if (_isFullScreen) ToggleFullScreen();
                     break;
                 case HotKeyAction.ToggleChannel1:
                 case HotKeyAction.ToggleChannel2:
@@ -699,52 +713,6 @@ namespace MxfPlayer
                 : 0;
         }
    
-        private void UpdateTimelineUI()
-        {
-           
-            if (_isDraggingTimeline) return;
-
-            _isUpdatingTimeline = true;
-
-            try
-            {
-                long current = _playbackController.GetCurrentTime();
-                long length = _playbackController.GetLength();
-
-                if (length > 0)
-                {
-               
-                    int timelineValue = Math.Clamp(_playbackController.GetTimelineValue(_timeline.Maximum), _timeline.Minimum, _timeline.Maximum);
-                    if (_timeline.Value != timelineValue)
-                        _timeline.Value = timelineValue;
-
-
-                    if (!TryGetPlayingMediaInfo(out var info) || info == null) return;
-                    double fps = GetRealFpsFromInfo(info);
-                    if (fps <= 0) return;
-
-                    bool dropFrame = IsDropFrame(info);
-                    long somFrame = TimecodeToFrame(info.Som, fps, dropFrame);
-
-
-                    if (!_isEditingNowTimecode)
-                        SetNowTimecodeText(FrameToTimecode(somFrame + _player.CurrentFrameIndex, fps, dropFrame), dropFrame);
-
-                    long lastFrame = PlayerService.FrameFromTimeMs(length, fps);
-                    long remainFrames = Math.Max(0, lastFrame - _player.CurrentFrameIndex);
-                    SetTextIfChanged(_lblRemain, $"REM {FrameToTimecode(remainFrames, fps, dropFrame)}");
-                }
-            }
-            catch (Exception ex)
-            {
-                System.Diagnostics.Debug.WriteLine($"[UI Update Error] {ex.Message}");
-            }
-            finally
-            {
-                _isUpdatingTimeline = false;
-            }
-        }
-     
         private void LoadFolderToGrid(string folderPath)
         {
             _txtPath.Text = folderPath;
@@ -1132,7 +1100,7 @@ namespace MxfPlayer
         {
             using var dialog = new OpenFileDialog
             {
-                Filter = "Media Files|*.mxf;*.MXF;*.mp4;*.MP4;*.mov;*.MOV;*.avi;*.AVI;*.mkv;*.MKV|All Files|*.*",
+                Filter = "All Files|*.*",
                 Multiselect = true,
                 Title = "Open Files"
             };
@@ -1610,7 +1578,6 @@ namespace MxfPlayer
         {
             // 1. ?湔?桃蔗
             _player.ChannelMask[channelIndex] = isChecked;
-            _audioMixer.SetChannelEnabled(channelIndex, isChecked);
 
             Console.WriteLine($"[Audio] Channel {channelIndex + 1} changed.");
             await Task.CompletedTask;
@@ -1792,6 +1759,8 @@ namespace MxfPlayer
             var btnMinus5 = CreatePlaybackButton("-5", 60);
             var btnPlus5 = CreatePlaybackButton("+5", 60);
             var btnMeters = CreatePlaybackButton("", 40);
+            _btnFullScreen = CreatePlaybackButton("全螢幕", 100);
+            _btnFullScreen.Click += (_, _) => ToggleFullScreen();
             btnMeters.Image = CreateInlineMetersIcon(Color.LimeGreen);
             btnMeters.ImageAlign = ContentAlignment.MiddleCenter;
 
@@ -1819,6 +1788,7 @@ namespace MxfPlayer
             btnRow.Controls.Add(btnMinus5);
             btnRow.Controls.Add(btnPlus5);
             btnRow.Controls.Add(btnMeters);
+            btnRow.Controls.Add(_btnFullScreen);
             btnMeters.Click += (_, _) => ToggleMetersWindow();
 
             var buttonHost = new TableLayoutPanel
@@ -1864,6 +1834,51 @@ namespace MxfPlayer
 
             return panel;
         }
+        private void ToggleFullScreen()
+        {
+            SuspendLayout();
+            try
+            {
+                if (!_isFullScreen)
+                {
+                    var screenBounds = Screen.FromControl(this).Bounds;
+                    _windowedState = WindowState;
+                    _windowedBounds = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
+                    _windowedBorder = FormBorderStyle;
+                    _windowedMinimumSize = MinimumSize;
+                    _windowedMenuVisible = MainMenuStrip?.Visible == true;
+
+                    _isFullScreen = true;
+                    _mainSplit.Panel2Collapsed = true;
+                    if (MainMenuStrip != null) MainMenuStrip.Visible = false;
+                    MinimumSize = Size.Empty;
+                    WindowState = FormWindowState.Normal;
+                    FormBorderStyle = FormBorderStyle.None;
+                    Bounds = screenBounds;
+                    _btnFullScreen.Text = "還原版面";
+                }
+                else
+                {
+                    _isFullScreen = false;
+                    FormBorderStyle = _windowedBorder;
+                    MinimumSize = _windowedMinimumSize;
+                    Bounds = _windowedBounds;
+                    _mainSplit.Panel2Collapsed = false;
+                    if (MainMenuStrip != null) MainMenuStrip.Visible = _windowedMenuVisible;
+                    WindowState = _windowedState;
+                    _btnFullScreen.Text = "全螢幕";
+                }
+            }
+            finally
+            {
+                ResumeLayout(true);
+            }
+
+            if (_currentMediaInfo != null)
+                RefreshTimelineTicks(_currentMediaInfo);
+            ApplyLatestMeterLevels();
+        }
+
         private void BindPlaybackEvents(
             Button btnPlay,
             Button btnPause,
@@ -2618,8 +2633,8 @@ namespace MxfPlayer
         }
         private void OnSelectFolder(object? sender, EventArgs e)
         {
-            using var dialog = new FolderBrowserDialog();
-            if (dialog.ShowDialog() != DialogResult.OK) return;
+            using var dialog = new FolderContentsDialog(_txtPath.Text.Trim());
+            if (dialog.ShowDialog(this) != DialogResult.OK) return;
 
             LoadFolderToGrid(dialog.SelectedPath);
         }
