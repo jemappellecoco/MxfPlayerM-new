@@ -10,6 +10,7 @@ using System.Threading.Tasks;
 using System.Globalization;
 using System.Linq;
 using System.Threading;
+using System.Runtime.InteropServices;
 namespace MxfPlayer
 {
     public class MainForm : Form
@@ -232,6 +233,8 @@ namespace MxfPlayer
                     return _owner.TryClearPendingFrameStepHotKey(keyData);
                 if (m.Msg is not (0x0100 or 0x0104))
                     return false;
+                if (_owner.TryHandleNowTimecodeDigit(keyData))
+                    return true;
                 if (_owner._lblNow != null && _owner._lblNow.Focused &&
                     (keyData & Keys.KeyCode) == Keys.Return)
                     return false;
@@ -262,6 +265,45 @@ namespace MxfPlayer
 
             return base.ProcessKeyPreview(ref m);
         }
+
+        private bool TryHandleNowTimecodeDigit(Keys keyData)
+        {
+            if (_lblNow == null || !_lblNow.Focused ||
+                (keyData & (Keys.Control | Keys.Alt)) != Keys.None)
+                return false;
+
+            Keys key = keyData & Keys.KeyCode;
+            // Recover IME-processed keys before the message loop translates
+            // them. Consuming the message also prevents a second WM_CHAR edit.
+            if (key == Keys.ProcessKey)
+                key = (Keys)ImmGetVirtualKey(_lblNow.Handle);
+            int digit = key is >= Keys.D0 and <= Keys.D9 ? key - Keys.D0
+                : key is >= Keys.NumPad0 and <= Keys.NumPad9 ? key - Keys.NumPad0 : -1;
+            if (digit < 0) return false;
+            ReplaceNowTimecodeDigitAtCursor((char)('0' + digit));
+            return true;
+        }
+
+        private void DisableNowTimecodeIme()
+        {
+            if (_lblNow == null || !_lblNow.IsHandleCreated || !_lblNow.Focused) return;
+            _lblNow.ImeMode = ImeMode.Disable;
+            // Disassociate only this control; do not switch the user's layout
+            // or alter the shared IME context used by other text fields.
+            ImmAssociateContextEx(_lblNow.Handle, IntPtr.Zero, 0);
+        }
+
+        protected override void OnInputLanguageChanged(InputLanguageChangedEventArgs e)
+        {
+            base.OnInputLanguageChanged(e);
+            DisableNowTimecodeIme();
+        }
+
+        [DllImport("imm32.dll")]
+        private static extern uint ImmGetVirtualKey(IntPtr window);
+        [DllImport("imm32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool ImmAssociateContextEx(IntPtr window, IntPtr context, uint flags);
 
         private bool TryExecuteHotKey(Keys keyData)
         {
@@ -1329,6 +1371,7 @@ namespace MxfPlayer
 
             _lblNow.GotFocus += (_, _) =>
             {
+                DisableNowTimecodeIme();
                 _isEditingNowTimecode = true;
                 _lblNow.SelectAll();
             };
