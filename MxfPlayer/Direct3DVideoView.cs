@@ -29,7 +29,8 @@ internal sealed class Direct3DVideoView : Control
     {
         _player = player;
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
-            ControlStyles.ResizeRedraw | ControlStyles.Opaque, true);
+            ControlStyles.ResizeRedraw | ControlStyles.Opaque |
+            ControlStyles.StandardClick | ControlStyles.StandardDoubleClick, true);
     }
 
     public void RequestFrame()

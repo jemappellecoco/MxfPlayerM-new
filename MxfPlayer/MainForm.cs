@@ -1240,6 +1240,11 @@ namespace MxfPlayer
                 BackColor = Color.Black,
                 Margin = new Padding(0)
             };
+            _videoView.MouseDoubleClick += (_, e) =>
+            {
+                if (e.Button == MouseButtons.Left)
+                    ToggleFullScreen();
+            };
             _videoAndMetersLayout.Controls.Add(_videoView, 0, 0);
 
             _metersPanel = BuildMetersPanel();
@@ -1271,7 +1276,7 @@ namespace MxfPlayer
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
 
             // 其他時間欄位固定寬度，縮小時比較不會被切掉
-            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 130)); // START
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize)); // START + complete start timecode
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 145)); // NOW
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 135)); // DUR
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 150)); // REM
@@ -1296,18 +1301,22 @@ namespace MxfPlayer
             _lblStart = new Label
             {
                 Text = "START 00:00:00:00",
-                Dock = DockStyle.Fill,
-                AutoSize = false,
+                Dock = DockStyle.None,
+                Anchor = AnchorStyles.None,
+                AutoSize = true,
                 ForeColor = Color.Gainsboro,
                 Font = timecodeFont,
                 TextAlign = ContentAlignment.MiddleCenter,
-                Margin = new Padding(0)
+                Margin = new Padding(0, 0, 8, 0)
             };
 
             _lblNow = new TextBox
             {
                 Text = "00:00:00:00",
-                Dock = DockStyle.Fill,
+                // Single-line TextBox keeps its preferred height; center it in
+                // the row rather than docking it to the top with a fixed offset.
+                Dock = DockStyle.None,
+                Anchor = AnchorStyles.Left | AnchorStyles.Right,
                 BorderStyle = BorderStyle.None,
                 BackColor = Color.FromArgb(58, 62, 67),
                 ForeColor = Color.Orange,
@@ -1315,7 +1324,7 @@ namespace MxfPlayer
                 ImeMode = ImeMode.Disable,
                 MaxLength = 11,
                 TextAlign = HorizontalAlignment.Center,
-                Margin = new Padding(0, 3, 0, 0)
+                Margin = new Padding(0)
             };
 
             _lblNow.GotFocus += (_, _) =>
