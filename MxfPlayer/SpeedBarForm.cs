@@ -113,6 +113,12 @@ internal sealed class SpeedBarForm : Form
         base.OnMouseCaptureChanged(e);
     }
 
+    protected override void OnEnabledChanged(EventArgs e)
+    {
+        if (!Enabled) ReleaseThumb();
+        base.OnEnabledChanged(e);
+    }
+
     protected override void OnDeactivate(EventArgs e)
     {
         ReleaseThumb();

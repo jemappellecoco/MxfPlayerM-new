@@ -40,6 +40,7 @@ namespace MxfPlayer
         private Label _lblRemain = null!;
         private Button _btnInlineMeters = null!;
         private Button _btnFullScreen = null!;
+        private Button _speedButton = null!;
         private SplitContainer _mainSplit = null!;
         private bool _isFullScreen;
         private Rectangle _windowedBounds;
@@ -624,6 +625,8 @@ namespace MxfPlayer
         {
             if (_isStartingPlayback) return false;
             _isStartingPlayback = true;
+            bool videoReady = _speedButton.Enabled;
+            SetSpeedBarEnabled(false);
 
             try
             {
@@ -657,6 +660,7 @@ namespace MxfPlayer
 
                 int sampleRate = GetAudioSamplingRate(file.FullPath);
 
+                videoReady = false;
                 if (showLoading)
                 {
                     using (var loading = new LoadingForm(this, file.FileName))
@@ -689,11 +693,13 @@ namespace MxfPlayer
                 }
 
                 ResetUiUpdateThrottle();
+                videoReady = true;
                 return true;
             }
             finally
             {
                 _isStartingPlayback = false;
+                if (!_isClosing) SetSpeedBarEnabled(videoReady);
             }
         }
 
@@ -1830,12 +1836,13 @@ namespace MxfPlayer
                 btnMinus5,
                 btnPlus5
             );
-            var speedButton = CreatePlaybackButton("◀▶", 46);
-            speedButton.ForeColor = Color.LimeGreen;
-            speedButton.AccessibleName = "Speed Bar";
-            speedButton.Click += (_, _) => ToggleSpeedBar(speedButton);
+            _speedButton = CreatePlaybackButton("◀▶", 46);
+            _speedButton.Enabled = false;
+            _speedButton.ForeColor = Color.LimeGreen;
+            _speedButton.AccessibleName = "Speed Bar";
+            _speedButton.Click += (_, _) => ToggleSpeedBar(_speedButton);
             btnRow.Controls.Add(_lblRate);
-            btnRow.Controls.Add(speedButton);
+            btnRow.Controls.Add(_speedButton);
             btnRow.Controls.Add(btnMoveFirst);
             btnRow.Controls.Add(btnMoveBackForward);
             btnRow.Controls.Add(btnNegativeLog);
@@ -2165,6 +2172,13 @@ namespace MxfPlayer
             }
         }
         private SpeedBarForm? _speedBar;
+
+        private void SetSpeedBarEnabled(bool enabled)
+        {
+            _speedButton.Enabled = enabled;
+            if (_speedBar is { IsDisposed: false })
+                _speedBar.Enabled = enabled;
+        }
 
         private void ToggleSpeedBar(Button anchor)
         {
