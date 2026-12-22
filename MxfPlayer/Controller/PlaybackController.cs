@@ -133,6 +133,21 @@ namespace MxfPlayer.Controllers
             return CurrentRate;
         }
 
+        public void Shuttle(int rate)
+        {
+            if (rate == 0 || rate < -16 || rate > 16)
+                throw new ArgumentOutOfRangeException(nameof(rate));
+            CurrentRate = rate;
+            _player.SetVideoRate(rate);
+            _player.PrepareAudioForRate(rate);
+            _player.PrepareVideoBuffer();
+            if (!_meterTimer.Enabled)
+            {
+                _player.ResumeAudio(0);
+                _meterTimer.Start();
+            }
+        }
+
         public void ResetRate()
         {
             CurrentRate = 1.0f;

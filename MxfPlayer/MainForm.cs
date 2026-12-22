@@ -1830,7 +1830,12 @@ namespace MxfPlayer
                 btnMinus5,
                 btnPlus5
             );
+            var speedButton = CreatePlaybackButton("◀▶", 46);
+            speedButton.ForeColor = Color.LimeGreen;
+            speedButton.AccessibleName = "Speed Bar";
+            speedButton.Click += (_, _) => ToggleSpeedBar(speedButton);
             btnRow.Controls.Add(_lblRate);
+            btnRow.Controls.Add(speedButton);
             btnRow.Controls.Add(btnMoveFirst);
             btnRow.Controls.Add(btnMoveBackForward);
             btnRow.Controls.Add(btnNegativeLog);
@@ -2094,12 +2099,18 @@ namespace MxfPlayer
                 MessageBox.Show($"播放失敗：{ex.Message}");
             }
         }
-        private async void HandlePause()
+        private async void HandlePause(bool fromSpeedBar = false)
         {
             _transportVersion++;
+            bool waitForFrame = _playbackController.CurrentRate >= 2.0f;
             _playbackController.Pause();
+            if (fromSpeedBar)
+            {
+                _playbackController.ResetRate();
+                _lblRate.Text = "0x";
+            }
             ResetUiUpdateThrottle();
-            if (_playbackController.CurrentRate >= 2.0f)
+            if (waitForFrame)
             {
                 long pausedFrame = _player.CurrentFrameIndex;
                 await _player.WaitForFrameBufferAsync(pausedFrame, 3000);
@@ -2153,6 +2164,39 @@ namespace MxfPlayer
                 _isBoundarySeeking = false;
             }
         }
+        private SpeedBarForm? _speedBar;
+
+        private void ToggleSpeedBar(Button anchor)
+        {
+            if (_speedBar is { IsDisposed: false })
+            {
+                _speedBar.Close();
+                return;
+            }
+
+            _speedBar = new SpeedBarForm(rate =>
+            {
+                if (_isClosing || _isStartingPlayback || string.IsNullOrEmpty(_player.CurrentPath))
+                    return;
+
+                if (rate == 0)
+                {
+                    HandlePause(fromSpeedBar: true);
+                    return;
+                }
+                ++_transportVersion;
+                _playbackController.Shuttle(rate);
+                ResetUiUpdateThrottle();
+                _lblRate.Text = $"{rate}x";
+            });
+            var area = Screen.FromControl(anchor).WorkingArea;
+            var point = anchor.PointToScreen(Point.Empty);
+            _speedBar.Location = new Point(
+                Math.Clamp(point.X - _speedBar.Width / 2, area.Left, Math.Max(area.Left, area.Right - _speedBar.Width)),
+                Math.Max(area.Top, point.Y - _speedBar.Height - 6));
+            _speedBar.Show(this);
+        }
+
         private async Task ApplyPlaybackRateAsync(float rate)
         {
             var rateChangeClock = System.Diagnostics.Stopwatch.StartNew();
