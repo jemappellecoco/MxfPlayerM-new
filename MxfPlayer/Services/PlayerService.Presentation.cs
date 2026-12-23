@@ -58,11 +58,20 @@ public unsafe partial class PlayerService
     { lock (_presentationGate) EnsureVideoDecoderNearCurrentFrameCore(forceRestart); }
 
     public void AdvanceVideo(int elapsedMs) { lock (_presentationGate) AdvanceVideoCore(elapsedMs); }
-    public void Pause() { lock (_presentationGate) PauseCore(); }
+    private int _rateVersion;
+    public void Pause()
+    {
+        Interlocked.Increment(ref _rateVersion);
+        lock (_presentationGate) PauseCore();
+    }
     public void ResumeAudio(int audioBufferTimeoutMs = 3000) { lock (_presentationGate) ResumeAudioCore(audioBufferTimeoutMs); }
-    public void SetVideoRate(float rate) { lock (_presentationGate) SetVideoRateCore(rate); }
+    public void SetVideoRate(float rate)
+    {
+        Interlocked.Increment(ref _rateVersion);
+        lock (_presentationGate) SetVideoRateCore(rate);
+    }
+
     public void SetAudioRate(float rate) { lock (_presentationGate) SetAudioRateCore(NormalizePlaybackRate(rate)); }
-    public void PrepareAudioForRate(float rate) { lock (_presentationGate) PrepareAudioForRateCore(NormalizePlaybackRate(rate)); }
     public void SeekVideoByFrame(long frame) { lock (_presentationGate) SeekVideoByFrameCore(frame); }
     public void SeekAudioByFrame(long frame, double fps, bool waitForPreviousCache = true)
     { lock (_presentationGate) SeekAudioByFrameCore(frame, fps, waitForPreviousCache); }

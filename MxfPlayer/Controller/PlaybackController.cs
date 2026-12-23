@@ -12,6 +12,7 @@ namespace MxfPlayer.Controllers
   
     
         public float CurrentRate { get; private set; } = 1.0f;
+        public event Action? PlaybackStateChanged;
         public PlaybackController(PlayerService player, System.Windows.Forms.Timer meterTimer)
         {
             _player = player;
@@ -41,16 +42,8 @@ namespace MxfPlayer.Controllers
             await Task.CompletedTask;
         }
 
-        public float MoveBackForward()
-        {
-            if (CurrentRate > 0) CurrentRate = -1.0f;
-            else CurrentRate *= 2;
-            if (CurrentRate < -16f) CurrentRate = -1.0f;
-
-            //_meterTimer.Start();
-
-            return CurrentRate;
-        }
+        public int MoveBackForward() =>
+            CurrentRate >= 0 || CurrentRate < -8 ? -1 : (int)CurrentRate * 2;
 
         public void NegativeLog(double fps)
         {
@@ -64,6 +57,7 @@ namespace MxfPlayer.Controllers
             _player.ResumeAudio(audioBufferTimeoutMs);
 
             _meterTimer.Start();
+            PlaybackStateChanged?.Invoke();
 
             await Task.CompletedTask;
         }
@@ -75,6 +69,7 @@ namespace MxfPlayer.Controllers
             _player.ResumeAudio(audioBufferTimeoutMs);
 
             _meterTimer.Start();
+            PlaybackStateChanged?.Invoke();
 
             await Task.CompletedTask;
         }
@@ -83,6 +78,7 @@ namespace MxfPlayer.Controllers
         {
             _player.Pause();
             _meterTimer.Stop();
+            PlaybackStateChanged?.Invoke();
         }
 
 
@@ -124,38 +120,27 @@ namespace MxfPlayer.Controllers
             await Task.CompletedTask;
         }
 
-        public float MoveFastForward()
-        {
-            if (CurrentRate < 0) CurrentRate = 1.0f;
-            else CurrentRate *= 2;
-            if (CurrentRate > 16.0f) CurrentRate = 1.0f;
+        public int MoveFastForward() =>
+            CurrentRate <= 0 || CurrentRate > 8 ? 1 : (int)CurrentRate * 2;
 
-            return CurrentRate;
-        }
+        private Task _rateTask = Task.CompletedTask;
+        public bool IsSwitchingRate => !_rateTask.IsCompleted;
 
-        public void Shuttle(int rate)
+        public Task ChangePlaybackRateAsync(int rate, RateChangeMode mode)
         {
-            if (rate == 0 || rate < -16 || rate > 16)
+            if (rate < -16 || rate > 16 || (rate == 0 && mode != RateChangeMode.Shuttle))
                 throw new ArgumentOutOfRangeException(nameof(rate));
-            CurrentRate = rate;
-            _player.SetVideoRate(rate);
-            _player.PrepareAudioForRate(rate);
-            _player.PrepareVideoBuffer();
-            if (!_meterTimer.Enabled)
-            {
-                _player.ResumeAudio(0);
-                _meterTimer.Start();
-            }
-        }
 
-        public void ResetRate()
-        {
-            CurrentRate = 1.0f;
-            _player.SetVideoRate(1.0f);
-            _player.SetAudioRate(1.0f);
+            // The timer tracks playback intent even while forward buffering pauses the engine.
+            bool play = mode == RateChangeMode.Shuttle ? rate != 0 : _meterTimer.Enabled;
+            CurrentRate = rate == 0 ? 1 : rate;
+            _meterTimer.Enabled = play;
+            var change = _player.ChangePlaybackRateAsync(rate, mode, play);
+            // Reverse playback needs UI updates while its startup buffers fill.
+            _rateTask = mode == RateChangeMode.Normal && rate < 0 ? Task.CompletedTask : change;
+            PlaybackStateChanged?.Invoke();
+            return change;
         }
-
-       
 
         public async Task PositiveLog(double fps)
         {

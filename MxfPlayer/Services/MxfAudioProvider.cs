@@ -73,7 +73,8 @@ namespace MxfPlayer.Services
         {
             if (timeMs < _baseTimeMs) return false;
             long targetOffsetBytes = MediaMsToSourceBytes(timeMs - _baseTimeMs);
-            return _fileStream.Length >= targetOffsetBytes;
+            lock (_streamLock)
+                return !_disposed && _fileStream.Length >= targetOffsetBytes;
         }
 
         public bool IsFrameDataAvailable(long frameIndex, double fps)
@@ -88,17 +89,19 @@ namespace MxfPlayer.Services
             long timeMs = (long)Math.Round(frameIndex * 1000.0 / fps);
             if (timeMs < _baseTimeMs) return false;
 
-            // A completed source cannot supply a full device buffer past EOF.
-            // Read still delivers all remaining PCM and pads only its final tail.
-            if (_endOfStream) return true;
-
             long relativeMs = timeMs - _baseTimeMs;
             long targetOffsetBytes = MediaMsToSourceBytes(relativeMs);
             long requiredAheadBytes = MediaMsToSourceBytes(requiredAheadMs);
             long requiredBytes = requiredAheadMs <= 0
                 ? _channels * 2L
                 : requiredAheadBytes;
-            return _fileStream.Length >= targetOffsetBytes + requiredBytes;
+            lock (_streamLock)
+            {
+                // A retired cache is never ready, even if its writer reached EOF.
+                if (_disposed) return false;
+                // Read pads the final buffer when the remaining PCM is short.
+                return _endOfStream || _fileStream.Length >= targetOffsetBytes + requiredBytes;
+            }
         }
 
         public bool IsNearGrowingCacheTail(long frameIndex, double fps, int maxAheadMs)
@@ -124,8 +127,9 @@ namespace MxfPlayer.Services
             long relativeMs = timeMs - _baseTimeMs;
             long targetOffsetBytes = MediaMsToSourceBytes(relativeMs);
             long requiredBehindBytes = MediaMsToSourceBytes(requiredBehindMs);
-            return targetOffsetBytes >= requiredBehindBytes &&
-                   _fileStream.Length > targetOffsetBytes + (_channels * 2);
+            lock (_streamLock)
+                return !_disposed && targetOffsetBytes >= requiredBehindBytes &&
+                       _fileStream.Length > targetOffsetBytes + (_channels * 2);
         }
 
         public void Seek(long timeMs)
@@ -136,7 +140,10 @@ namespace MxfPlayer.Services
             long pos = MediaMsToSourceBytes(relativeMs);
             pos = (pos / (_channels * 2)) * (_channels * 2);
 
-            _fileStream.Position = pos;
+            lock (_streamLock)
+            {
+                if (!_disposed) _fileStream.Position = pos;
+            }
         }
 
         public void SeekFrame(long frameIndex, double fps)
@@ -150,7 +157,10 @@ namespace MxfPlayer.Services
             long pos = sampleIndex * _channels * 2;
             pos = (pos / (_channels * 2)) * (_channels * 2);
 
-            _fileStream.Position = pos;
+            lock (_streamLock)
+            {
+                if (!_disposed) _fileStream.Position = pos;
+            }
         }
 
         private long GetFrameStartSample(long frameIndex, double fps, long baseSampleIndex)

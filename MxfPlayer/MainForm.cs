@@ -90,9 +90,6 @@ namespace MxfPlayer
         private const int MainMetersWidth = 170;
         private const float SmoothStartupBufferRate = 2.0f;
         private const int PlaybackStartupBufferTimeoutMs = 30000;
-        private const int FastPlaybackBufferTimeout2xMs = 300;
-        private const int FastPlaybackBufferTimeout4xMs = 500;
-        private const int ReversePlaybackBufferTimeoutMs = 4000;
         public MainForm()
         {
             _hotKeyMessageFilter = new MainHotKeyMessageFilter(this);
@@ -111,6 +108,8 @@ namespace MxfPlayer
             ConfigureFileDrop(this);
             InitTimer();
             _playbackController = new PlaybackController(_player, _meterTimer);
+            _playbackController.PlaybackStateChanged += UpdatePlaybackRateLabel;
+            UpdatePlaybackRateLabel();
             StartMeterLevelWorker();
             SizeChanged += (_, _) => _videoView.SetWindowVisible(WindowState != FormWindowState.Minimized);
             this.FormClosing += async (s, e) =>
@@ -728,7 +727,6 @@ namespace MxfPlayer
             ResetUiUpdateThrottle();
             if (resetRateToNormal || isDifferentFile)
             {
-                _lblRate.Text = "1x";
                 await _playbackController.PlayNormal();
             }
             else
@@ -988,7 +986,7 @@ namespace MxfPlayer
             _meterTimer.Interval = 15;
             _meterTimer.Tick += async (_, _) =>
             {
-                if (_isBuffering)
+                if (_isBuffering || _playbackController.IsSwitchingRate)
                     return;
 
                 long tickStart = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -1066,8 +1064,12 @@ namespace MxfPlayer
 
         private void UpdatePlaybackRateLabel()
         {
-            float requested = _player.RequestedVideoRate;
-            float effective = _player.EffectiveVideoRate;
+            // Pause keeps the resume speed internally, but the visible speed is zero.
+            float requested = _meterTimer.Enabled ? _playbackController.CurrentRate : 0f;
+            float effective = requested == 0 || _playbackController.IsSwitchingRate ||
+                              _player.RequestedVideoRate != requested
+                ? requested
+                : _player.EffectiveVideoRate;
             SetTextIfChanged(_lblRate, Math.Abs(requested - effective) < .001f
                 ? $"{requested:0.##}x"
                 : $"{requested:0.##}x → {effective:0.##}x");
@@ -1747,7 +1749,6 @@ namespace MxfPlayer
         {
             _lblRate = new Label
             {
-                Text = "1x",
                 AutoSize = true,
                 MinimumSize = new Size(42, 30),
                 Padding = new Padding(4, 0, 4, 0),
@@ -2106,26 +2107,24 @@ namespace MxfPlayer
                 MessageBox.Show($"播放失敗：{ex.Message}");
             }
         }
-        private async void HandlePause(bool fromSpeedBar = false)
+        private async void HandlePause()
         {
             _transportVersion++;
             bool waitForFrame = _playbackController.CurrentRate >= 2.0f;
             _playbackController.Pause();
-            if (fromSpeedBar)
-            {
-                _playbackController.ResetRate();
-                _lblRate.Text = "0x";
-            }
             ResetUiUpdateThrottle();
-            if (waitForFrame)
+            if (waitForFrame) await RefreshPausedFrameAsync(_transportVersion);
+        }
+
+        private async Task RefreshPausedFrameAsync(int version)
+        {
+            long pausedFrame = _player.CurrentFrameIndex;
+            await _player.WaitForFrameBufferAsync(pausedFrame, 3000);
+            if (!_isClosing && version == _transportVersion &&
+                !_meterTimer.Enabled && _player.CurrentFrameIndex == pausedFrame)
             {
-                long pausedFrame = _player.CurrentFrameIndex;
-                await _player.WaitForFrameBufferAsync(pausedFrame, 3000);
-                if (!_meterTimer.Enabled && _player.CurrentFrameIndex == pausedFrame)
-                {
-                    UpdateVideoFrame();
-                    UpdateTimelineUI(-1);
-                }
+                UpdateVideoFrame();
+                UpdateTimelineUI(-1);
             }
         }
 
@@ -2188,21 +2187,7 @@ namespace MxfPlayer
                 return;
             }
 
-            _speedBar = new SpeedBarForm(rate =>
-            {
-                if (_isClosing || _isStartingPlayback || string.IsNullOrEmpty(_player.CurrentPath))
-                    return;
-
-                if (rate == 0)
-                {
-                    HandlePause(fromSpeedBar: true);
-                    return;
-                }
-                ++_transportVersion;
-                _playbackController.Shuttle(rate);
-                ResetUiUpdateThrottle();
-                _lblRate.Text = $"{rate}x";
-            });
+            _speedBar = new SpeedBarForm(rate => ApplyPlaybackRate(rate, RateChangeMode.Shuttle));
             var area = Screen.FromControl(anchor).WorkingArea;
             var point = anchor.PointToScreen(Point.Empty);
             _speedBar.Location = new Point(
@@ -2211,65 +2196,35 @@ namespace MxfPlayer
             _speedBar.Show(this);
         }
 
-        private async Task ApplyPlaybackRateAsync(float rate)
+        private void HandleMoveBackForward() =>
+            ApplyPlaybackRate(_playbackController.MoveBackForward(), RateChangeMode.Normal);
+
+        private void HandleMoveFastForward() =>
+            ApplyPlaybackRate(_playbackController.MoveFastForward(), RateChangeMode.Normal);
+
+        private async void ApplyPlaybackRate(int rate, RateChangeMode mode)
         {
-            var rateChangeClock = System.Diagnostics.Stopwatch.StartNew();
-            int requestVersion = ++_transportVersion;
-            _lblRate.Text = $"{rate:0}x";
-            bool wasPlaying = _meterTimer.Enabled;
-            bool needsForwardBuffer = rate > 1.0f;
-            bool needsReverseBuffer = rate < 0;
-            bool needsRateBuffer = needsForwardBuffer || needsReverseBuffer;
-            bool pausedForBuffer = wasPlaying && needsForwardBuffer;
-            int fastBufferTimeoutMs = Math.Abs(rate) >= 4.0f
-                ? FastPlaybackBufferTimeout4xMs
-                : FastPlaybackBufferTimeout2xMs;
-            int bufferTimeoutMs = needsReverseBuffer
-                ? ReversePlaybackBufferTimeoutMs
-                : fastBufferTimeoutMs;
+            if (_isClosing || _isStartingPlayback || string.IsNullOrEmpty(_player.CurrentPath))
+                return;
 
-            // Reverse playback must keep the UI timer running so the player's
-            // stall/resume path can observe newly decoded frames and continue.
-            if (pausedForBuffer)
-                _playbackController.Pause();
-
-            _player.SetVideoRate(rate);
-            _player.PrepareAudioForRate(rate);
-            UpdatePlaybackRateLabel();
-
-            if (Math.Abs(rate - 1.0f) > 0.001f)
-                _player.PrepareVideoBuffer();
-
-            if (needsRateBuffer)
+            int version = ++_transportVersion;
+            bool refresh = rate == 0 && _playbackController.CurrentRate >= 2;
+            ResetUiUpdateThrottle();
+            try
             {
-                double fps = GetPlayingFps();
-                bool ready = fps <= 0 ||
-                    await WaitForPlaybackStartupBuffersAsync(
-                        fps,
-                        rate,
-                        bufferTimeoutMs,
-                        showWarning: false);
-
-                if (pausedForBuffer && !_isClosing && requestVersion == _transportVersion)
-                    await _playbackController.Play(ready ? bufferTimeoutMs : 1);
-
-                if (PlaybackDiagnostics.Enabled)
-                    System.Diagnostics.Debug.WriteLine(
-                        $"[RateChange] rate={rate:0.###} pausedForBuffer={pausedForBuffer} " +
-                        $"bufferReady={ready} elapsedMs={rateChangeClock.ElapsedMilliseconds}");
+                await _playbackController.ChangePlaybackRateAsync(rate, mode);
+                if (_isClosing || version != _transportVersion) return;
+                if (refresh) await RefreshPausedFrameAsync(version);
+                UpdatePlaybackRateLabel();
+            }
+            catch (Exception ex)
+            {
+                if (_isClosing || version != _transportVersion) return;
+                _playbackController.Pause();
+                MessageBox.Show($"切換倍速失敗：{ex.Message}");
             }
         }
-        private async void HandleMoveBackForward()
-        {
-            float rate = _playbackController.MoveBackForward();
-            await ApplyPlaybackRateAsync(rate);
-        }
-        
-        private async void HandleMoveFastForward()
-        {
-            float rate = _playbackController.MoveFastForward();
-            await ApplyPlaybackRateAsync(rate);
-        }
+
         private async void HandleNegativeLog()
         {
             await StepFrameAsync(-1);
