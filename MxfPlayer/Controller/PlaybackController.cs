@@ -83,20 +83,10 @@ namespace MxfPlayer.Controllers
 
 
 
-        public void SeekByTimelineValue(int value, int maxValue, double fps)
+        public void SeekByTimelineFrame(int frame, double fps)
         {
-            if (maxValue <= 0) return;
             if (fps <= 0) fps = _player.CurrentFps;
-
-            long length = _player.LengthMs;
-            if (length <= 0) return;
-
-            long totalFrames = PlayerService.FrameFromTimeMs(length, fps);
-            long targetFrame = value * totalFrames / maxValue;
-
-            if (targetFrame < 0) targetFrame = 0;
-            if (targetFrame > totalFrames) targetFrame = totalFrames;
-
+            long targetFrame = Math.Clamp((long)frame, 0, _player.LastFrameIndex);
             _player.SeekVideoByFrame(targetFrame);
             _player.SeekAudioByFrame(targetFrame, fps, waitForPreviousCache: false);
         }
@@ -151,7 +141,5 @@ namespace MxfPlayer.Controllers
         }
 
         public long GetCurrentTime() => _player.CurrentTimeMs;
-        public long GetLength() => _player.LengthMs;
-        public int GetTimelineValue(int maxValue) => (int)(GetLength() > 0 ? GetCurrentTime() * maxValue / GetLength() : 0);
     }
 }

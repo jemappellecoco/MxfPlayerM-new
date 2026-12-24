@@ -15,9 +15,7 @@ namespace MxfPlayer
 {
     public class MainForm : Form
     {
-        private bool _isDraggingTimeline = false;
-        private bool _isUpdatingTimeline = false;
-        private int? _pendingTimelineSeekValue;
+        private int? _pendingTimelineFrame;
         private bool _isTimelineSeeking;
         private readonly PlayerService _player = new();
         private readonly FolderService _folder = new();
@@ -50,7 +48,7 @@ namespace MxfPlayer
         private bool _windowedMenuVisible;
         private Label _lblFileCount = null!;
         private Label _lblTotalSize = null!;
-        private TrackBar _timeline = null!;
+        private FrameTrackBar _timeline = null!;
         private System.Windows.Forms.Timer _meterTimer = null!;
         private readonly List<Panel> _meterBars = new();
         private readonly List<CheckBox> _channelChecks = new();
@@ -740,10 +738,13 @@ namespace MxfPlayer
 
             _lblCurrentFile.Text = file.FileName;
             if (TryGetPlayingMediaInfo(out var playingInfo) && playingInfo != null)
+            {
                 UpdatePlaybackTimeLabels(playingInfo);
+                RefreshTimelineTicks(playingInfo);
+            }
 
             _lblNow.ForeColor = Color.Orange;
-            UpdateTimelineUI(-1);
+            UpdateTimelineUI();
         }
         private bool TryGetPlayingMediaInfo(out MediaInfoResult? info)
         {
@@ -1433,7 +1434,7 @@ namespace MxfPlayer
             _lblNow.Leave += (_, _) =>
             {
                 _isEditingNowTimecode = false;
-                UpdateTimelineUI(-1);
+                UpdateTimelineUI();
             };
 
             _lblDur = new Label
@@ -1684,12 +1685,7 @@ namespace MxfPlayer
                 BackColor = Color.FromArgb(58, 62, 67)
             };
 
-            _timelineLabelsPanel.Resize += (_, _) =>
-            {
-                if (_currentMediaInfo != null)
-                    RefreshTimelineTicks(_currentMediaInfo);
-            };
-
+            _timelineLabelsPanel.Margin = new Padding(0);
             return _timelineLabelsPanel;
         }
         private void RefreshTimelineTicks(MediaInfoResult info)
@@ -1697,28 +1693,30 @@ namespace MxfPlayer
             if (_timelineLabelsPanel.ClientSize.Width <= 80)
                 return;
 
-            if (string.IsNullOrWhiteSpace(info.DurationTc))
-                return;
+            TryGetPlayingMediaInfo(out var playing);
+            info = playing ?? info;
+            if (playing == null && string.IsNullOrWhiteSpace(info.DurationTc)) return;
 
             double fps = GetFpsFromInfo(info);
             if (fps <= 0) return;
 
             bool dropFrame = IsDropFrame(info);
-            long durationFrames = TimecodeToFrame(info.DurationTc, fps, dropFrame);
+            long durationFrames = playing != null ? _player.LastFrameIndex : TimecodeToFrame(info.DurationTc, fps, dropFrame);
             long somFrame = TimecodeToFrame(info.Som, fps, dropFrame);
 
             if (durationFrames <= 0)
                 return;
 
             int tickCount = 8;
-            int panelWidth = _timelineLabelsPanel.ClientSize.Width;
+            int panelWidth = _timeline.ClientSize.Width;
 
             _timelineLabelsPanel.SuspendLayout();
-            _timelineLabelsPanel.Controls.Clear();
+            while (_timelineLabelsPanel.Controls.Count > 0)
+                _timelineLabelsPanel.Controls[0].Dispose();
 
             for (int i = 0; i < tickCount; i++)
             {
-                long tickFrame = somFrame + (durationFrames * i / (tickCount - 1));
+                long tickFrame = somFrame + (long)Math.Round(durationFrames * (double)i / (tickCount - 1));
 
                 var lbl = new Label
                 {
@@ -1732,7 +1730,7 @@ namespace MxfPlayer
 
                 _timelineLabelsPanel.Controls.Add(lbl);
 
-                int x = (int)((panelWidth - 1) * i / (double)(tickCount - 1));
+                int x = _timeline.TickX(i, tickCount - 1);
 
                 if (i == 0)
                     lbl.Left = 0;
@@ -1769,34 +1767,27 @@ namespace MxfPlayer
 
             var timeRow = BuildPlaybackTimeRow();
 
-            _timeline = new TrackBar
+            _timeline = new FrameTrackBar
             {
                 Dock = DockStyle.Top,
                 Height = 26,
                 Minimum = 0,
-                Maximum = 1000,
+                Maximum = 0,
                 TickStyle = TickStyle.None,
                 BackColor = Color.FromArgb(58, 62, 67),
                 Margin = new Padding(0)
             };
-            _timeline.MouseDown += (_, e) =>
+            _timeline.PreviewFrame += UpdateTimelineTimecodes;
+            _timeline.Resize += (_, _) =>
             {
-                _isDraggingTimeline = true;
-                SetTimelineValueFromMouse(e.X);
+                if (TryGetPlayingMediaInfo(out var playing) && playing != null)
+                    RefreshTimelineTicks(playing);
+                else if (_currentMediaInfo != null)
+                    RefreshTimelineTicks(_currentMediaInfo);
             };
+            _timeline.CommitFrame += async frame => await SeekFromTimeline(frame);
+            _timeline.DragCanceled += UpdateTimelineUI;
 
-            _timeline.MouseMove += (_, e) =>
-            {
-                if (_isDraggingTimeline)
-                    SetTimelineValueFromMouse(e.X);
-            };
-
-            _timeline.MouseUp += async (_, e) =>
-            {
-                SetTimelineValueFromMouse(e.X);
-                _isDraggingTimeline = false;
-                await SeekFromTimeline();  
-            };
             var btnRow = new FlowLayoutPanel
             {
                 AutoSize = true,
@@ -2124,7 +2115,7 @@ namespace MxfPlayer
                 !_meterTimer.Enabled && _player.CurrentFrameIndex == pausedFrame)
             {
                 UpdateVideoFrame();
-                UpdateTimelineUI(-1);
+                UpdateTimelineUI();
             }
         }
 
@@ -2158,11 +2149,11 @@ namespace MxfPlayer
 
                 ResetUiUpdateThrottle();
 
-                UpdateTimelineUI(-1);
+                UpdateTimelineUI();
 
                 await _player.WaitForFrameBufferAsync(_player.CurrentFrameIndex, 3000);
                 UpdateVideoFrame();
-                UpdateTimelineUI(-1);
+                UpdateTimelineUI();
                 UpdateMetersFromAudioLevel();
             }
             finally
@@ -2289,7 +2280,7 @@ namespace MxfPlayer
         {
             await _player.WaitForFrameBufferAsync(_player.CurrentFrameIndex, 1000);
             UpdateVideoFrame();
-            UpdateTimelineUI(-1);
+            UpdateTimelineUI();
             await _player.PlayFrameAudioAsync(_player.CurrentFrameIndex, fps);
             UpdateMetersFromAudioLevel();
         }
@@ -2384,7 +2375,7 @@ namespace MxfPlayer
             string input = _lblNow.Text.Trim();
             if (string.IsNullOrEmpty(input))
             {
-                UpdateTimelineUI(-1);
+                UpdateTimelineUI();
                 return;
             }
 
@@ -2392,7 +2383,7 @@ namespace MxfPlayer
             if (fps <= 0)
             {
                 _isEditingNowTimecode = false;
-                UpdateTimelineUI(-1);
+                UpdateTimelineUI();
                 return;
             }
 
@@ -2400,7 +2391,7 @@ namespace MxfPlayer
             if (!TryGetFrameFromTimecode(input, fps, dropFrame, out long inputFrame))
             {
                 _isEditingNowTimecode = false;
-                UpdateTimelineUI(-1);
+                UpdateTimelineUI();
                 return;
             }
 
@@ -2429,7 +2420,7 @@ namespace MxfPlayer
                 if (audioReady)
                     UpdateMetersFromAudioLevel();
                 _isEditingNowTimecode = false;
-                UpdateTimelineUI(-1);
+                UpdateTimelineUI();
                 ReleaseNowTimecodeInputFocus();
 
                 if (wasPlaying && !_isClosing && requestVersion == _transportVersion)
@@ -2480,7 +2471,7 @@ namespace MxfPlayer
 
                 if (_isClosing || requestVersion != _transportVersion) return;
                 UpdateVideoFrame();
-                UpdateTimelineUI(-1);
+                UpdateTimelineUI();
                 if (_currentMediaInfo != null)
                     RefreshTimelineTicks(_currentMediaInfo);
                 if (ready)
@@ -2931,99 +2922,37 @@ namespace MxfPlayer
         }
 
         private bool _isSeeking = false; // ?啣?銝?蝳行?璅?
-        private long _rewindAnchorTime = -1;
         private void UpdateTimelineFromPlayer()
         {
-            // ?湔?嚗??迤?冽?啜迤?冽???銝??歲頧?瘝???蝯?銝??脖?
-            if (_isDraggingTimeline || _isUpdatingTimeline || _isSeeking) return;
-
-            float rate = _playbackController.CurrentRate;
-
-            if (rate < 0 && _timeline.Maximum < 0)
-            {
-                // 1. ???暺?
-                if (_rewindAnchorTime == -1) _rewindAnchorTime = _player.CurrentTimeMs;
-
-                _isSeeking = true;
-
-                // 2. ?詨?靽格迤嚗郊?脫??100 (???啁? Timer Interval)
-                long step = (long)(Math.Abs(rate) * 100);
-                _rewindAnchorTime = Math.Max(0, _rewindAnchorTime - step);
-
-                if (_rewindAnchorTime == 0)
-                {
-                    _playbackController.Pause();
-                    _rewindAnchorTime = -1;
-                    _isSeeking = false;
-                    UpdateTimelineUI(-1);
-                    return;
-                }
-
-                // 3. UI ?芸?嚗?撘瑁?霈?蝐文??脣漲璇歲?啁璅?嚗?????
-                UpdateTimelineUI(_rewindAnchorTime);
-
-                // 4. ??瑁?敶勗?頝唾?
-                Task.Run(() => {
-                    try
-                    {
-                        // ?摨惜撌脫 Pause ???Time 鞈血澆??恍???澆???撟
-                        _player.Seek(_rewindAnchorTime);
-                    }
-                    catch { /* 敹賜摨惜???啣虜 */ }
-                    finally
-                    {
-                    
-                        _isSeeking = false;
-                    }
-                });
-            }
-            else
-            {
-                _rewindAnchorTime = -1;
-                UpdateTimelineUI(-1);
-            }
+            if (!_isSeeking) UpdateTimelineUI();
         }
-       
-        private void UpdateTimelineUI(long overrideTime = -1)
+
+        private void UpdateTimelineUI()
         {
-            if (_isDraggingTimeline) return;
-            _isUpdatingTimeline = true;
-
-            try
-            {
-                long current = (overrideTime != -1) ? overrideTime : _playbackController.GetCurrentTime();
-                long length = _playbackController.GetLength();
-
-                if (length > 0)
-                {
-                   
-                    int timelineValue = Math.Clamp((int)(current * _timeline.Maximum / length), _timeline.Minimum, _timeline.Maximum);
-                    if (_timeline.Value != timelineValue)
-                        _timeline.Value = timelineValue;
-
-                    if (!TryGetPlayingMediaInfo(out var info) || info == null) return;
-                    double fps = GetRealFpsFromInfo(info);
-                    if (fps <= 0) return;
-
-                    bool dropFrame = IsDropFrame(info);
-                    long somFrame = TimecodeToFrame(info.Som, fps, dropFrame);
-                    long currentFrame = overrideTime != -1
-                        ? PlayerService.FrameFromTimeMs(overrideTime, fps)
-                        : _player.CurrentFrameIndex;
-
-                    if (!_isEditingNowTimecode)
-                        SetNowTimecodeText(FrameToTimecode(somFrame + currentFrame, fps, dropFrame), dropFrame);
-
-                    long lastFrame = PlayerService.FrameFromTimeMs(length, fps);
-                    long remainFrames = Math.Max(0, lastFrame - currentFrame);
-                    SetTextIfChanged(_lblRemain, $"REM {FrameToTimecode(remainFrames, fps, dropFrame)}");
-                }
-            }
-            finally
-            {
-                _isUpdatingTimeline = false;
-            }
+            if (_timeline.Dragging) return;
+            int lastFrame = (int)Math.Clamp(_player.LastFrameIndex, 0, int.MaxValue);
+            if (_timeline.Maximum != lastFrame)
+                _timeline.Maximum = lastFrame;
+            int frame = (int)Math.Clamp(_player.CurrentFrameIndex, 0, lastFrame);
+            if (_timeline.Value != frame) _timeline.Value = frame;
+            UpdateTimelineTimecodes(frame);
         }
+
+        private void UpdateTimelineTimecodes(int frame)
+        {
+            if (!TryGetPlayingMediaInfo(out var info) || info == null) return;
+            double fps = GetRealFpsFromInfo(info);
+            if (fps <= 0) return;
+
+            bool dropFrame = IsDropFrame(info);
+            long somFrame = TimecodeToFrame(info.Som, fps, dropFrame);
+            if (!_isEditingNowTimecode)
+                SetNowTimecodeText(FrameToTimecode(somFrame + frame, fps, dropFrame), dropFrame);
+
+            long remaining = Math.Max(0, _player.LastFrameIndex - frame);
+            SetTextIfChanged(_lblRemain, $"REM {FrameToTimecode(remaining, fps, dropFrame)}");
+        }
+
         private void ZeroNowTimecodeDigit(bool backspace)
         {
             _isEditingNowTimecode = true;
@@ -3245,16 +3174,16 @@ namespace MxfPlayer
             return Math.Max(0, (int)Math.Round(GetNominalFps(fps) * 0.0666666667));
         }
 
-        private async Task SeekFromTimeline()
+        private async Task SeekFromTimeline(int requestedFrame)
         {
+            if (_isClosing || _isStartingPlayback || _player.LastFrameIndex <= 0) return;
             int requestVersion = _transportVersion;
             if (_isSeeking)
             {
                 if (_isTimelineSeeking)
-                    _pendingTimelineSeekValue = _timeline.Value;
+                    _pendingTimelineFrame = requestedFrame;
                 return;
             }
-            int requestedValue = _timeline.Value;
             bool wasPlaying = _player.IsPlaying;
             _isSeeking = true;
             _isTimelineSeeking = true;
@@ -3263,22 +3192,18 @@ namespace MxfPlayer
             {
                 while (!_isClosing && requestVersion == _transportVersion)
                 {
-                    _pendingTimelineSeekValue = null;
+                    _pendingTimelineFrame = null;
                     _meterTimer.Stop();
 
                     // 先暫停，避免 Timer / 播放時鐘 / audio cache 同時跑
                     _playbackController.Pause();
 
-                    _playbackController.SeekByTimelineValue(
-                        requestedValue,
-                        _timeline.Maximum,
-                        GetPlayingFps()
-                    );
+                    _playbackController.SeekByTimelineFrame(requestedFrame, GetPlayingFps());
 
                     long targetFrame = _player.CurrentFrameIndex;
                     float rate = _playbackController.CurrentRate;
                     UpdateVideoFrame();
-                    UpdateTimelineUI(-1);
+                    UpdateTimelineUI();
                     if (PlaybackDiagnostics.Enabled)
                         System.Diagnostics.Debug.WriteLine($"[TimelineSeek] phase=buffering frame={targetFrame} rate={rate:0.###}");
                     bool ready = false;
@@ -3296,16 +3221,16 @@ namespace MxfPlayer
                             ready = buffers[0] && buffers[1];
                         }
                     }
-                    while (!ready && !_pendingTimelineSeekValue.HasValue && !_isClosing &&
+                    while (!ready && !_pendingTimelineFrame.HasValue && !_isClosing &&
                         requestVersion == _transportVersion);
                     if (_isClosing || requestVersion != _transportVersion) return;
-                    if (_pendingTimelineSeekValue is int latestValue)
+                    if (_pendingTimelineFrame is int latestValue)
                     {
-                        requestedValue = latestValue;
+                        requestedFrame = latestValue;
                         continue;
                     }
                     UpdateVideoFrame();
-                    UpdateTimelineUI(-1);
+                    UpdateTimelineUI();
                     if (ready)
                         UpdateMetersFromAudioLevel();
                     if (wasPlaying && ready && !_isClosing && requestVersion == _transportVersion)
@@ -3319,21 +3244,12 @@ namespace MxfPlayer
             }
             finally
             {
-                _pendingTimelineSeekValue = null;
+                _pendingTimelineFrame = null;
                 _isTimelineSeeking = false;
                 _isSeeking = false;
             }
         }
 
-        private void SetTimelineValueFromMouse(int mouseX)
-        {
-            int width = Math.Max(1, _timeline.ClientSize.Width);
-            int clampedX = Math.Clamp(mouseX, 0, width);
-            int range = _timeline.Maximum - _timeline.Minimum;
-            int value = _timeline.Minimum + (int)Math.Round(clampedX * range / (double)width);
-            _timeline.Value = Math.Clamp(value, _timeline.Minimum, _timeline.Maximum);
-        }
-        
         private class DarkColorTable : ProfessionalColorTable
         {
             public override Color MenuItemSelected => Color.FromArgb(72, 76, 82);
