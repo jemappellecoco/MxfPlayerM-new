@@ -414,7 +414,10 @@ namespace MxfPlayer.Services
                 AVFilter* buffer = ffmpeg.avfilter_get_by_name("buffer");
                 AVFilter* bufferSink = ffmpeg.avfilter_get_by_name("buffersink");
                 if (buffer == null || bufferSink == null)
+                {
+                    Dispose();
                     return;
+                }
 
                 if (timeBase.num <= 0 || timeBase.den <= 0)
                     timeBase = new AVRational { num = 1, den = 1000 };
@@ -432,44 +435,40 @@ namespace MxfPlayer.Services
 
                 AVFilterContext* source = null;
                 AVFilterContext* sink = null;
-                if (ffmpeg.avfilter_graph_create_filter(&source, buffer, "in", arguments, null, _graph) < 0 || source == null)
-                    return;
-                if (ffmpeg.avfilter_graph_create_filter(&sink, bufferSink, "out", null, null, _graph) < 0 || sink == null)
-                    return;
-
-                _source = source;
-                _sink = sink;
-
-                AVFilterInOut* outputs = ffmpeg.avfilter_inout_alloc();
-                AVFilterInOut* inputs = ffmpeg.avfilter_inout_alloc();
-                if (outputs == null || inputs == null)
+                if (ffmpeg.avfilter_graph_create_filter(&source, buffer, "in", arguments, null, _graph) < 0 ||
+                    source == null ||
+                    ffmpeg.avfilter_graph_create_filter(&sink, bufferSink, "out", null, null, _graph) < 0 ||
+                    sink == null)
                 {
-                    ffmpeg.avfilter_inout_free(&outputs);
-                    ffmpeg.avfilter_inout_free(&inputs);
+                    Dispose();
                     return;
                 }
 
-                outputs->name = ffmpeg.av_strdup("in");
-                outputs->filter_ctx = _source;
-                outputs->pad_idx = 0;
-                inputs->name = ffmpeg.av_strdup("out");
-                inputs->filter_ctx = _sink;
-                inputs->pad_idx = 0;
+                AVFilterInOut* outputs = null;
+                AVFilterInOut* inputs = null;
+                try
+                {
+                    outputs = ffmpeg.avfilter_inout_alloc();
+                    inputs = ffmpeg.avfilter_inout_alloc();
+                    if (outputs == null || inputs == null) return;
+                    outputs->name = ffmpeg.av_strdup("in");
+                    inputs->name = ffmpeg.av_strdup("out");
+                    if (outputs->name == null || inputs->name == null) return;
+                    outputs->filter_ctx = source;
+                    inputs->filter_ctx = sink;
 
-                int parseResult = ffmpeg.avfilter_graph_parse_ptr(
-                    _graph,
-                    filterDescription,
-                    &inputs,
-                    &outputs,
-                    null);
-                if (parseResult >= 0 && ffmpeg.avfilter_graph_config(_graph, null) < 0)
-                    parseResult = -1;
+                    if (!ConfigureFilterGraph(_graph, filterDescription, &inputs, &outputs, "video"))
+                        return;
 
-                ffmpeg.avfilter_inout_free(&inputs);
-                ffmpeg.avfilter_inout_free(&outputs);
-
-                if (parseResult < 0)
-                    Dispose();
+                    _source = source;
+                    _sink = sink;
+                }
+                finally
+                {
+                    ffmpeg.avfilter_inout_free(&inputs);
+                    ffmpeg.avfilter_inout_free(&outputs);
+                    if (!IsReady) Dispose();
+                }
             }
 
             public bool AddFrame(AVFrame* frame)
@@ -1989,107 +1988,132 @@ namespace MxfPlayer.Services
         {
             lock (_lock)
             {
-                _filterReady = false;
-
-                // Clear buffered audio so the next output matches the current mix settings.
+                ReleaseAudioFilterGraph();
                 _waveProvider?.ClearBuffer();
-
-                if (_filterGraph != null)
-                {
-                    var tmp = _filterGraph;
-                    ffmpeg.avfilter_graph_free(&tmp);
-                    _filterGraph = null;
-                }
-
-                if (_srcContexts != null)
-                {
-                    Marshal.FreeHGlobal((IntPtr)_srcContexts);
-                    _srcContexts = null;
-                }
-
                 if (_activeAudioTrackCount == 0 || _audioDecoders.Count == 0) return;
 
-                _filterGraph = ffmpeg.avfilter_graph_alloc();
-                _srcContexts = (AVFilterContext**)Marshal.AllocHGlobal(sizeof(AVFilterContext*) * _activeAudioTrackCount);
-
-                AVFilter* abuffer = ffmpeg.avfilter_get_by_name("abuffer");
+                AVFilterInOut* inputs = null;
                 AVFilterInOut* outputs = null;
-
-                for (int i = 0; i < _activeAudioTrackCount; i++)
+                try
                 {
-                    int streamIdx = _audioStreamIndices[i];
-                    var ctx = _audioDecoders[streamIdx].Ptr;
-
-                    string sampleFormat = ffmpeg.av_get_sample_fmt_name(ctx->sample_fmt) ?? "";
-                    string channelLayout = GetAudioChannelLayout(ctx);
-                    if (ctx->sample_rate <= 0 || string.IsNullOrWhiteSpace(sampleFormat) || string.IsNullOrWhiteSpace(channelLayout))
-                    {
-                        System.Diagnostics.Debug.WriteLine("[FFmpeg Filter Error] Audio stream has incomplete format information.");
-                        return;
-                    }
-
-                    string args = $"sample_rate={ctx->sample_rate}:sample_fmt={sampleFormat}:channel_layout={channelLayout}";
-
-                    AVFilterContext* srcCtx;
-                    string name = $"in{i}";
-                    int createRet = ffmpeg.avfilter_graph_create_filter(&srcCtx, abuffer, name, args, null, _filterGraph);
-                    if (createRet < 0 || srcCtx == null)
-                    {
-                        System.Diagnostics.Debug.WriteLine($"[FFmpeg Filter Error] Failed to create audio source filter: {GetFfmpegError(createRet)}");
-                        return;
-                    }
-
-                    _srcContexts[i] = srcCtx;
-
-                    var currOut = ffmpeg.avfilter_inout_alloc();
-                    currOut->name = ffmpeg.av_strdup(name);
-                    currOut->filter_ctx = srcCtx;
-                    currOut->pad_idx = 0;
-                    currOut->next = outputs;
-                    outputs = currOut;
+                    _filterReady = TryBuildAudioFilter(rate, ref inputs, ref outputs);
                 }
-
-                AVFilter* abuffersink = ffmpeg.avfilter_get_by_name("abuffersink");
-                AVFilterContext* sinkCtx = null;
-                int sinkRet = ffmpeg.avfilter_graph_create_filter(&sinkCtx, abuffersink, "out", null, null, _filterGraph);
-                if (sinkRet < 0 || sinkCtx == null)
+                finally
                 {
-                    System.Diagnostics.Debug.WriteLine($"[FFmpeg Filter Error] Failed to create audio sink filter: {GetFfmpegError(sinkRet)}");
-                    return;
+                    ffmpeg.avfilter_inout_free(&inputs);
+                    ffmpeg.avfilter_inout_free(&outputs);
+                    if (!_filterReady) ReleaseAudioFilterGraph();
                 }
-
-                _sinkContext = sinkCtx;
-
-                AVSampleFormat[] fmts = { AVSampleFormat.AV_SAMPLE_FMT_S16, AVSampleFormat.AV_SAMPLE_FMT_NONE };
-                fixed (AVSampleFormat* pFmts = fmts)
-                    ffmpeg.av_opt_set_bin(_sinkContext, "sample_fmts", (byte*)pFmts, sizeof(AVSampleFormat) * 1, (int)ffmpeg.AV_OPT_SEARCH_CHILDREN);
-
-                AVFilterInOut* inputs = ffmpeg.avfilter_inout_alloc();
-                inputs->name = ffmpeg.av_strdup("out");
-                inputs->filter_ctx = _sinkContext;
-                inputs->pad_idx = 0;
-                inputs->next = null;
-
-              
-                string filterDesc = BuildFilterDesc(rate);
-
-                int ret = ffmpeg.avfilter_graph_parse_ptr(_filterGraph, filterDesc, &inputs, &outputs, null);
-                
-                if (ret < 0)
-                {
-                 
-                    System.Diagnostics.Debug.WriteLine($"[FFmpeg Filter Error] {GetFfmpegError(ret)}");
-                    return; 
-                }
-                if (ret >= 0)
-                {
-                    ffmpeg.avfilter_graph_config(_filterGraph, null);
-                    _filterReady = true; 
-                }
-
-                ffmpeg.avfilter_inout_free(&inputs);
-                ffmpeg.avfilter_inout_free(&outputs);
             }
+        }
+
+        private void ReleaseAudioFilterGraph()
+        {
+            _filterReady = false;
+            _sinkContext = null;
+            if (_filterGraph != null)
+            {
+                var graph = _filterGraph;
+                ffmpeg.avfilter_graph_free(&graph);
+                _filterGraph = null;
+            }
+            if (_srcContexts != null)
+            {
+                Marshal.FreeHGlobal((IntPtr)_srcContexts);
+                _srcContexts = null;
+            }
+        }
+
+        private static bool ConfigureFilterGraph(AVFilterGraph* graph, string description,
+            AVFilterInOut** inputs, AVFilterInOut** outputs, string kind)
+        {
+            int result = ffmpeg.avfilter_graph_parse_ptr(graph, description, inputs, outputs, null);
+            if (result < 0)
+            {
+                Debug.WriteLine($"[FFmpeg Filter Error] {kind} parse: {GetFfmpegError(result)}");
+                return false;
+            }
+            result = ffmpeg.avfilter_graph_config(graph, null);
+            if (result >= 0) return true;
+            Debug.WriteLine($"[FFmpeg Filter Error] {kind} config: {GetFfmpegError(result)}");
+            return false;
+        }
+
+        private bool TryBuildAudioFilter(float rate, ref AVFilterInOut* inputs, ref AVFilterInOut* outputs)
+        {
+            _filterGraph = ffmpeg.avfilter_graph_alloc();
+            if (_filterGraph == null) return false;
+            AVFilter* abuffer = ffmpeg.avfilter_get_by_name("abuffer");
+            AVFilter* abuffersink = ffmpeg.avfilter_get_by_name("abuffersink");
+            if (abuffer == null || abuffersink == null) return false;
+            _srcContexts = (AVFilterContext**)Marshal.AllocHGlobal(sizeof(AVFilterContext*) * _activeAudioTrackCount);
+
+            for (int i = 0; i < _activeAudioTrackCount; i++)
+            {
+                int streamIdx = _audioStreamIndices[i];
+                var ctx = _audioDecoders[streamIdx].Ptr;
+
+                string sampleFormat = ffmpeg.av_get_sample_fmt_name(ctx->sample_fmt) ?? "";
+                string channelLayout = GetAudioChannelLayout(ctx);
+                if (ctx->sample_rate <= 0 || string.IsNullOrWhiteSpace(sampleFormat) || string.IsNullOrWhiteSpace(channelLayout))
+                {
+                    System.Diagnostics.Debug.WriteLine("[FFmpeg Filter Error] Audio stream has incomplete format information.");
+                    return false;
+                }
+
+                string args = $"sample_rate={ctx->sample_rate}:sample_fmt={sampleFormat}:channel_layout={channelLayout}";
+
+                AVFilterContext* srcCtx;
+                string name = $"in{i}";
+                int createRet = ffmpeg.avfilter_graph_create_filter(&srcCtx, abuffer, name, args, null, _filterGraph);
+                if (createRet < 0 || srcCtx == null)
+                {
+                    System.Diagnostics.Debug.WriteLine($"[FFmpeg Filter Error] Failed to create audio source filter: {GetFfmpegError(createRet)}");
+                    return false;
+                }
+
+                _srcContexts[i] = srcCtx;
+
+                var currOut = ffmpeg.avfilter_inout_alloc();
+                if (currOut == null) return false;
+                currOut->filter_ctx = srcCtx;
+                currOut->pad_idx = 0;
+                currOut->next = outputs;
+                outputs = currOut;
+                currOut->name = ffmpeg.av_strdup(name);
+                if (currOut->name == null) return false;
+            }
+
+            AVFilterContext* sinkCtx = null;
+            int sinkRet = ffmpeg.avfilter_graph_create_filter(&sinkCtx, abuffersink, "out", null, null, _filterGraph);
+            if (sinkRet < 0 || sinkCtx == null)
+            {
+                System.Diagnostics.Debug.WriteLine($"[FFmpeg Filter Error] Failed to create audio sink filter: {GetFfmpegError(sinkRet)}");
+                return false;
+            }
+
+            inputs = ffmpeg.avfilter_inout_alloc();
+            if (inputs == null) return false;
+            inputs->name = ffmpeg.av_strdup("out");
+            if (inputs->name == null) return false;
+            inputs->filter_ctx = sinkCtx;
+
+            fixed (AVFilterInOut** inputPtr = &inputs, outputPtr = &outputs)
+            {
+                if (!ConfigureFilterGraph(_filterGraph, BuildFilterDesc(rate), inputPtr, outputPtr, "audio"))
+                    return false;
+            }
+
+            // ExtractPcm reads interleaved 16-bit samples from a single plane.
+            var format = (AVSampleFormat)ffmpeg.av_buffersink_get_format(sinkCtx);
+            if (format != AVSampleFormat.AV_SAMPLE_FMT_S16)
+            {
+                Debug.WriteLine($"[FFmpeg Filter Error] Expected packed S16 audio, got {format}.");
+                return false;
+            }
+
+            _sinkContext = sinkCtx;
+            return true;
         }
 
         private string GetAudioChannelLayout(AVCodecContext* ctx)
@@ -2120,7 +2144,7 @@ namespace MxfPlayer.Services
             };
         }
 
-        private string GetFfmpegError(int errorCode)
+        private static string GetFfmpegError(int errorCode)
         {
             if (errorCode >= 0)
                 return "";
@@ -2254,116 +2278,42 @@ namespace MxfPlayer.Services
 
                     if (readRet < 0)
                     {
-                        if (readRet == ffmpeg.AVERROR_EOF && !token.IsCancellationRequested)
+                        if (readRet != ffmpeg.AVERROR_EOF || token.IsCancellationRequested)
+                            return;
+
+                        // Drain every decoder before closing any input of the shared merge filter.
+                        foreach (int streamIndex in _audioStreamIndices)
                         {
-                            output.Flush();
-                            onEndOfStream?.Invoke();
-                        }
-                        break;
-                    }
-
-                    int streamIndex = packet->stream_index;
-
-                    if (!_audioDecoders.TryGetValue(streamIndex, out var ctxWrapper))
-                    {
-                        ffmpeg.av_packet_unref(packet);
-                        continue;
-                    }
-
-                    int idx = _audioStreamIndices.IndexOf(streamIndex);
-                    int sendRet = ffmpeg.avcodec_send_packet(ctxWrapper.Ptr, packet);
-                    ffmpeg.av_packet_unref(packet);
-
-                    if (sendRet < 0)
-                        continue;
-
-                    while (true)
-                    {
-                        int recvRet = ffmpeg.avcodec_receive_frame(ctxWrapper.Ptr, frame);
-
-                        if (recvRet == ffmpeg.AVERROR(ffmpeg.EAGAIN) || recvRet == ffmpeg.AVERROR_EOF)
-                            break;
-
-                        if (recvRet < 0)
-                            break;
-
-                        var stream = _formatContext->streams[streamIndex];
-                        long ptsMs = 0;
-                        bool hasPts = frame->best_effort_timestamp != ffmpeg.AV_NOPTS_VALUE;
-
-                        if (hasPts)
-                        {
-                            ptsMs = ffmpeg.av_rescale_q(
-                                frame->best_effort_timestamp,
-                                stream->time_base,
-                                new AVRational { num = 1, den = 1000 }
-                            );
-
-                            long frameDurationMs = frame->sample_rate > 0
-                                ? (long)Math.Ceiling(frame->nb_samples * 1000.0 / frame->sample_rate)
-                                : 0;
-
-                            if (minOutputTimeMs > 0 && ptsMs + frameDurationMs <= minOutputTimeMs)
-                            {
-                                ffmpeg.av_frame_unref(frame);
-                                continue;
-                            }
-                        }
-
-                        if (idx >= 0)
-                        {
-                            // Flatten tracks in stream order: stereo L/R become CH1/CH2.
-                            int channelOffset = 0;
-                            for (int track = 0; track < idx; track++)
-                                channelOffset += _audioDecoders[_audioStreamIndices[track]].Ptr->ch_layout.nb_channels;
-
-                            lock (_meterSamplesLock)
-                            {
-                                long bucket = ptsMs / MeterSampleBucketMs;
-                                if (!_meterSamples.TryGetValue(bucket, out var samples))
-                                    _meterSamples[bucket] = samples = new List<MeterSample>();
-                                for (int ch = 0; ch < frame->ch_layout.nb_channels && channelOffset + ch < 8; ch++)
-                                {
-                                    samples.Add(new MeterSample
-                                    {
-                                        TimeMs = ptsMs,
-                                        Channel = channelOffset + ch,
-                                        Peak = CalculatePeakFromFrame(frame, ch)
-                                    });
-                                }
-                            }
+                            if (!DecodePacket(streamIndex, null, frame, filtFrame))
+                                return;
                         }
 
                         lock (_lock)
                         {
-                            if (_filterReady && _srcContexts != null && _sinkContext != null && idx >= 0)
+                            if (!_filterReady || _srcContexts == null || _sinkContext == null)
+                                return;
+                            for (int i = 0; i < _activeAudioTrackCount; i++)
                             {
-                                int addRet = ffmpeg.av_buffersrc_add_frame_flags(
-                                    _srcContexts[idx],
-                                    frame,
-                                    (int)AV_BUFFERSRC_FLAG_KEEP_REF
-                                );
-
-                                if (addRet >= 0)
+                                if (token.IsCancellationRequested) return;
+                                int result = ffmpeg.av_buffersrc_add_frame_flags(_srcContexts[i], null, 0);
+                                if (result < 0 && result != ffmpeg.AVERROR_EOF)
                                 {
-                                    while (ffmpeg.av_buffersink_get_frame(_sinkContext, filtFrame) >= 0)
-                                    {
-                                        byte[] pcmData = ExtractPcm(filtFrame);
-                                        ffmpeg.av_frame_unref(filtFrame);
-
-                                        if (pcmData.Length > 0)
-                                        {
-                                            output.Write(pcmData, 0, pcmData.Length);
-                                            if (maxOutputBytes > 0 && output.Length >= maxOutputBytes)
-                                                return;
-                                        }
-                                    }
+                                    Debug.WriteLine($"[Audio EOF] Input {i}: {GetFfmpegError(result)}");
+                                    return;
                                 }
                             }
+                            if (!WriteFilteredAudio(filtFrame, draining: true)) return;
                         }
 
-                        ffmpeg.av_frame_unref(frame);
+                        output.Flush();
+                        if (!token.IsCancellationRequested) onEndOfStream?.Invoke();
+                        return;
                     }
+
+                    if (_audioDecoders.ContainsKey(packet->stream_index) &&
+                        !DecodePacket(packet->stream_index, packet, frame, filtFrame))
+                        return;
+                    ffmpeg.av_packet_unref(packet);
                 }
             }
             finally
@@ -2371,6 +2321,122 @@ namespace MxfPlayer.Services
                 ffmpeg.av_packet_free(&packet);
                 ffmpeg.av_frame_free(&frame);
                 ffmpeg.av_frame_free(&filtFrame);
+            }
+
+            bool DecodePacket(int streamIndex, AVPacket* input, AVFrame* decoded, AVFrame* filtered)
+            {
+                if (token.IsCancellationRequested) return false;
+                int idx = _audioStreamIndices.IndexOf(streamIndex);
+                var decoder = _audioDecoders[streamIndex].Ptr;
+                int sendRet = ffmpeg.avcodec_send_packet(decoder, input);
+                if (sendRet < 0)
+                {
+                    if (input != null || sendRet == ffmpeg.AVERROR_EOF) return true;
+                    Debug.WriteLine($"[Audio EOF] Decoder {streamIndex}: {GetFfmpegError(sendRet)}");
+                    return false;
+                }
+
+                while (!token.IsCancellationRequested)
+                {
+                    int recvRet = ffmpeg.avcodec_receive_frame(decoder, decoded);
+                    if (recvRet == ffmpeg.AVERROR_EOF) return true;
+                    if (recvRet < 0)
+                    {
+                        if (input != null) return true;
+                        Debug.WriteLine($"[Audio EOF] Decoder {streamIndex}: {GetFfmpegError(recvRet)}");
+                        return false;
+                    }
+
+                    var stream = _formatContext->streams[streamIndex];
+                    long ptsMs = 0;
+                    bool hasPts = decoded->best_effort_timestamp != ffmpeg.AV_NOPTS_VALUE;
+
+                    if (hasPts)
+                    {
+                        ptsMs = ffmpeg.av_rescale_q(
+                            decoded->best_effort_timestamp,
+                            stream->time_base,
+                            new AVRational { num = 1, den = 1000 }
+                        );
+
+                        long frameDurationMs = decoded->sample_rate > 0
+                            ? (long)Math.Ceiling(decoded->nb_samples * 1000.0 / decoded->sample_rate)
+                            : 0;
+
+                        if (minOutputTimeMs > 0 && ptsMs + frameDurationMs <= minOutputTimeMs)
+                        {
+                            ffmpeg.av_frame_unref(decoded);
+                            continue;
+                        }
+                    }
+
+                    if (idx >= 0)
+                    {
+                        // Flatten tracks in stream order: stereo L/R become CH1/CH2.
+                        int channelOffset = 0;
+                        for (int track = 0; track < idx; track++)
+                            channelOffset += _audioDecoders[_audioStreamIndices[track]].Ptr->ch_layout.nb_channels;
+
+                        lock (_meterSamplesLock)
+                        {
+                            long bucket = ptsMs / MeterSampleBucketMs;
+                            if (!_meterSamples.TryGetValue(bucket, out var samples))
+                                _meterSamples[bucket] = samples = new List<MeterSample>();
+                            for (int ch = 0; ch < decoded->ch_layout.nb_channels && channelOffset + ch < 8; ch++)
+                            {
+                                samples.Add(new MeterSample
+                                {
+                                    TimeMs = ptsMs,
+                                    Channel = channelOffset + ch,
+                                    Peak = CalculatePeakFromFrame(decoded, ch)
+                                });
+                            }
+                        }
+                    }
+
+                    lock (_lock)
+                    {
+                        if (_filterReady && _srcContexts != null && _sinkContext != null && idx >= 0)
+                        {
+                            int addRet = ffmpeg.av_buffersrc_add_frame_flags(
+                                _srcContexts[idx], decoded, (int)AV_BUFFERSRC_FLAG_KEEP_REF);
+                            if (addRet >= 0)
+                            {
+                                if (!WriteFilteredAudio(filtered, draining: false)) return false;
+                            }
+                            else if (input == null)
+                            {
+                                Debug.WriteLine($"[Audio EOF] Filter input {idx}: {GetFfmpegError(addRet)}");
+                                return false;
+                            }
+                        }
+                    }
+
+                    ffmpeg.av_frame_unref(decoded);
+                }
+                return false;
+            }
+
+            bool WriteFilteredAudio(AVFrame* filtered, bool draining)
+            {
+                while (!token.IsCancellationRequested)
+                {
+                    int result = ffmpeg.av_buffersink_get_frame(_sinkContext, filtered);
+                    if (result == ffmpeg.AVERROR_EOF) return true;
+                    if (result == ffmpeg.AVERROR(ffmpeg.EAGAIN) && !draining) return true;
+                    if (result < 0)
+                    {
+                        Debug.WriteLine($"[Audio Filter] Read output: {GetFfmpegError(result)}");
+                        return false;
+                    }
+
+                    byte[] pcmData = ExtractPcm(filtered);
+                    ffmpeg.av_frame_unref(filtered);
+                    if (pcmData.Length == 0) continue;
+                    output.Write(pcmData, 0, pcmData.Length);
+                    if (maxOutputBytes > 0 && output.Length >= maxOutputBytes) return false;
+                }
+                return false;
             }
         }
 
@@ -3429,21 +3495,7 @@ namespace MxfPlayer.Services
                     _formatContext = null;
                 }
 
-                if (_filterGraph != null)
-                {
-                    var p = _filterGraph;
-                    ffmpeg.avfilter_graph_free(&p);
-                    _filterGraph = null;
-                }
-
-                if (_srcContexts != null)
-                {
-                    Marshal.FreeHGlobal((IntPtr)_srcContexts);
-                    _srcContexts = null;
-                }
-
-                _sinkContext = null;
-                _filterReady = false;
+                ReleaseAudioFilterGraph();
             }
         }
 
