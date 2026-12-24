@@ -613,7 +613,8 @@ namespace MxfPlayer.Services
             StartAudioCacheFromFrame(startFrame, _audioFps, rate, false);
         }
 
-        private void StartAudioCacheFromFrame(long frameIndex, double fps, float rate, bool keepPlaying, bool waitForPreviousCache = true)
+        private void StartAudioCacheFromFrame(long frameIndex, double fps, float rate, bool keepPlaying,
+            bool waitForPreviousCache = true, bool continuousForward = false)
         {
             lock (_audioCacheLock)
             {
@@ -631,10 +632,15 @@ namespace MxfPlayer.Services
                 _audioCacheCts = new CancellationTokenSource();
                 _audioCacheGeneration++;
 
-                StopWaveOutForReposition();
-                _outputSource.Source = null;
+                bool handoff = continuousForward && _outputSource.Source is MxfAudioProvider &&
+                    _waveOut?.PlaybackState == PlaybackState.Playing;
+                if (!handoff)
+                    StopWaveOutForReposition();
 
-                _fileAudioProvider?.Dispose();
+                // A superseded pending cache can be retired immediately. The audible
+                // cache stays open until the next provider takes over or we stop.
+                if (!ReferenceEquals(_fileAudioProvider, _outputSource.Source))
+                    _fileAudioProvider?.Dispose();
                 _fileAudioProvider = null;
                 _slidingAudioProvider = null;
                 _reverseSegment = null;
@@ -689,7 +695,11 @@ namespace MxfPlayer.Services
                     CreatePcmCacheFile(path, pcmPath, cacheStartFrame, fps, token, maxDurationMs, GetForwardAudioTempoRate(effectiveRate), cacheProvider.MarkEndOfStream);
                 }, token, TaskCreationOptions.LongRunning, TaskScheduler.Default);
 
-                if (keepPlaying)
+                if (handoff)
+                {
+                    _ = Task.Run(() => SwitchForwardSource(cacheProvider, generation, fps, effectiveRate, token));
+                }
+                else if (keepPlaying)
                 {
                     Task.Run(() =>
                     {
@@ -697,6 +707,45 @@ namespace MxfPlayer.Services
                         PlayWaveOutIfCurrent(waveOut, generation);
                     });
                 }
+            }
+        }
+
+        private void SwitchForwardSource(MxfAudioProvider next, int generation, double fps, float rate, CancellationToken token)
+        {
+            while (!token.IsCancellationRequested)
+            {
+                lock (_audioCacheLock)
+                {
+                    if (_disposed || generation != _audioCacheGeneration || !_isVideoPlaying ||
+                        _waveOut?.PlaybackState != PlaybackState.Playing || _videoRate != rate)
+                        return;
+
+                    // The device still owns queued PCM. Start the new source at the
+                    // media position where its first sample will actually be heard.
+                    long frame = CurrentFrameIndex;
+                    long position;
+                    lock (_mediaClockGate)
+                    {
+                        if (ReadPlayingPositionLocked() is not long current) return;
+                        position = current;
+                    }
+                    long queued = Math.Clamp(_outputSource.BytesWritten - position, 0,
+                        _audioSampleRate * 4L * AudioOutputLatencyMs / 1000);
+                    long target = ClampFrameIndex(frame + (long)Math.Round(queued * fps * rate / (_audioSampleRate * 4d)));
+                    if (next.IsFrameDataAvailable(target, fps, (int)Math.Ceiling(rate * AudioOutputLatencyMs)))
+                    {
+                        next.SeekFrame(target, fps);
+                        ReplaceOutputSource(next);
+                        return;
+                    }
+                    if (_audioCacheTask?.IsCompleted == true)
+                    {
+                        // A failed writer must not leave the old tempo playing indefinitely.
+                        StopWaveOutForReposition();
+                        return;
+                    }
+                }
+                Thread.Sleep(5);
             }
         }
 
@@ -927,7 +976,8 @@ namespace MxfPlayer.Services
 
                     var source = (IWaveProvider?)_fileAudioProvider ?? _slidingAudioProvider;
                     if (source == null) return false;
-                    _outputSource.Source = source;
+                    ReplaceOutputSource(source);
+                    _outputSource.ResetCounter();
                     waveOut.Play();
                     _outputWorkerActive = true;
                     if (PlaybackDiagnostics.Enabled)
@@ -956,8 +1006,31 @@ namespace MxfPlayer.Services
             public volatile IWaveProvider? Source;
             public WaveFormat WaveFormat { get; }
             public OutputSource(int sampleRate) => WaveFormat = new WaveFormat(sampleRate, 16, 2);
-            public int Read(byte[] buffer, int offset, int count) =>
-                Source?.Read(buffer, offset, count) ?? 0;
+            private long _bytesWritten;
+            public long BytesWritten => Interlocked.Read(ref _bytesWritten);
+            public void ResetCounter() => Interlocked.Exchange(ref _bytesWritten, 0);
+            public int Read(byte[] buffer, int offset, int count)
+            {
+                lock (this)
+                {
+                    int read = Source?.Read(buffer, offset, count) ?? 0;
+                    Interlocked.Add(ref _bytesWritten, read);
+                    return read;
+                }
+            }
+        }
+
+        private void ReplaceOutputSource(IWaveProvider? next)
+        {
+            Debug.Assert(Monitor.IsEntered(_audioCacheLock));
+            IWaveProvider? previous;
+            lock (_outputSource)
+            {
+                previous = _outputSource.Source;
+                _outputSource.Source = next;
+            }
+            if (previous is MxfAudioProvider file && !ReferenceEquals(file, _fileAudioProvider))
+                file.Dispose();
         }
 
         private OutputSource _outputSource = new(48000);
@@ -1006,7 +1079,6 @@ namespace MxfPlayer.Services
             if (output == null) return;
             StopWaveOutForReposition();
             lock (_mediaClockGate) _waveOut = null;
-            _outputSource.Source = null;
             // A running worker owns the buffers until OnOutputStopped.
             if (!_outputWorkerActive) output.Dispose();
             _outputWorkerActive = false;
@@ -2489,6 +2561,7 @@ namespace MxfPlayer.Services
             {
                 _pendingOutputGeneration = null;
                 try { _waveOut?.Stop(); } catch { }
+                ReplaceOutputSource(null);
             }
         }
 
@@ -2536,7 +2609,7 @@ namespace MxfPlayer.Services
             EnsureVideoDecoderNearCurrentFrame();
         }
 
-        private void SetAudioRateCore(float rate, bool waitForBuffer = true)
+        private void SetAudioRateCore(float rate, bool waitForBuffer = true, bool continuousForward = false)
         {
             float effectiveRate = Math.Abs(rate) > 0 ? rate : 1.0f;
 
@@ -2553,7 +2626,8 @@ namespace MxfPlayer.Services
                     long currentMediaFrame = CurrentFrameIndex;
                     // During a drag the cache worker starts only the current generation's output.
                     StartAudioCacheFromFrame(currentMediaFrame, _audioFps, effectiveRate,
-                        keepPlaying: !waitForBuffer, waitForPreviousCache: waitForBuffer);
+                        keepPlaying: !waitForBuffer, waitForPreviousCache: waitForBuffer,
+                        continuousForward: continuousForward);
                     if (!waitForBuffer) return;
                     bool audioReady = WaitForAudioBuffer(currentMediaFrame, _audioFps, effectiveRate, 1000);
                     if (PlaybackDiagnostics.Enabled)

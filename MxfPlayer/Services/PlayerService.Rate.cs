@@ -37,7 +37,7 @@ public partial class PlayerService
             frame = CurrentFrameIndex;
             fps = _audioFps;
             if (_isVideoPlaying)
-                SetAudioRateCore(rate, waitForBuffer: false);
+                SetAudioRateCore(rate, waitForBuffer: false, continuousForward: mode == RateChangeMode.Shuttle && rate > 0);
             else if (play && !bufferForward)
                 ResumeAudioCore(0, waitForPreviousCache: false);
             else if (rate < 0 || !CanReuseForwardAudioCache(frame, rate))
